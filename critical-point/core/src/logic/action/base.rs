@@ -8,22 +8,22 @@ use std::fmt::Debug;
 use std::hint::unlikely;
 use std::rc::Rc;
 
-use crate::consts::{INVALID_ACTION_ID, MAX_ACTION_ANIMATION, SPF};
+use crate::consts::{EMPTY_JOINT_WEIGHT_INDEX, INVALID_ACTION_ID, MAX_ACTION_ANIMATIONS, SPF};
 use crate::instance::{InstActionAny, InstAnimation, InstCharacter};
 use crate::logic::ai_task::AiBrainThinking;
 use crate::logic::character::LogicCharaPhysics;
 use crate::logic::game::ContextUpdateEx;
-use crate::utils::{
-    ActionType, ArrayVec, NumID, Symbol, TmplID, VirtualKey, XResult, interface, rkyv_self, xres,
-};
+use crate::utils::{ActionType, ArrayVec, NumID, Symbol, TmplID, VirtualKey, XResult, interface, rkyv_self, xres};
 
 //
 // StateActionAnimation
 //
 
-const SAA_FLAG_WEAPON_MOTION: u8 = 0x1;
-const SAA_FLAG_HIT_MOTION: u8 = 0x2;
-const SAA_FLAG_SHAPE_KEY: u8 = 0x4;
+const SAA_FLAG_WEAPON_CONTROL: u8 = 0x01;
+const SAA_FLAG_HIT_MOTION: u8 = 0x02;
+const SAA_FLAG_SHAPE_KEY: u8 = 0x04;
+const SAA_FLAG_ADDITIVE_BLENDING: u8 = 0x08;
+const SAA_FLAG_SKIP_FADE_IN: u8 = 0x10;
 
 #[repr(C)]
 #[csharp_out(Value, Partial)]
@@ -43,8 +43,10 @@ pub struct StateActionAnimation {
     pub files: Symbol,
     pub animation_id: u16,
     pub flags: u8,
+    pub reuse_layer_id: u8,
     pub ratio: f32,
     pub weight: f32,
+    pub joint_weights_index: u8,
 }
 
 impl Default for StateActionAnimation {
@@ -55,57 +57,32 @@ impl Default for StateActionAnimation {
             animation_id: u16::MAX,
             flags: 0,
             ratio: 0.0,
+            reuse_layer_id: 0,
             weight: 1.0,
+            joint_weights_index: EMPTY_JOINT_WEIGHT_INDEX,
         }
     }
 }
 
 impl StateActionAnimation {
     #[inline]
-    pub fn new(
-        files: Symbol,
-        animation_id: u16,
-        weapon_motion: bool,
-        hit_motion: bool,
-        shape_key: bool,
-        ratio: f32,
-        weight: f32,
-    ) -> Self {
-        let mut flags = 0;
-        if weapon_motion {
-            flags |= SAA_FLAG_WEAPON_MOTION;
-        }
-        if hit_motion {
-            flags |= SAA_FLAG_HIT_MOTION;
-        }
-        if shape_key {
-            flags |= SAA_FLAG_SHAPE_KEY;
-        }
-        StateActionAnimation {
-            files,
-            animation_id,
-            flags,
-            ratio,
-            weight,
-        }
-    }
-
-    #[inline]
-    pub fn new_no_motion(files: Symbol, animation_id: u16, ratio: f32, weight: f32) -> Self {
+    pub fn new(files: Symbol, animation_id: u16, ratio: f32, weight: f32) -> Self {
         StateActionAnimation {
             files,
             animation_id,
             flags: 0,
             ratio,
+            reuse_layer_id: 0,
             weight,
+            joint_weights_index: EMPTY_JOINT_WEIGHT_INDEX,
         }
     }
 
     #[inline]
     pub fn new_with_anim(inst: &InstAnimation, ratio: f32, weight: f32) -> Self {
         let mut flags = 0;
-        if inst.weapon_motion {
-            flags |= SAA_FLAG_WEAPON_MOTION;
+        if inst.weapon_control {
+            flags |= SAA_FLAG_WEAPON_CONTROL;
         }
         if inst.hit_motion {
             flags |= SAA_FLAG_HIT_MOTION;
@@ -113,12 +90,17 @@ impl StateActionAnimation {
         if inst.shape_key {
             flags |= SAA_FLAG_SHAPE_KEY;
         }
+        if inst.additive_blending {
+            flags |= SAA_FLAG_ADDITIVE_BLENDING;
+        }
         StateActionAnimation {
             files: inst.files,
             animation_id: inst.local_id,
             flags,
+            joint_weights_index: EMPTY_JOINT_WEIGHT_INDEX,
             ratio,
             weight,
+            reuse_layer_id: 0,
         }
     }
 
@@ -128,18 +110,19 @@ impl StateActionAnimation {
     }
 
     #[inline]
-    pub fn weapon_motion(&self) -> bool {
-        self.flags & SAA_FLAG_WEAPON_MOTION != 0
+    pub fn weapon_control(&self) -> bool {
+        self.flags & SAA_FLAG_WEAPON_CONTROL != 0
     }
 
     #[inline]
-    pub fn set_weapon_motion(&mut self, enabled: bool) {
+    pub fn set_weapon_control(&mut self, enabled: bool) -> &mut Self {
         if enabled {
-            self.flags |= SAA_FLAG_WEAPON_MOTION;
+            self.flags |= SAA_FLAG_WEAPON_CONTROL;
         }
         else {
-            self.flags &= !SAA_FLAG_WEAPON_MOTION;
+            self.flags &= !SAA_FLAG_WEAPON_CONTROL;
         }
+        self
     }
 
     #[inline]
@@ -148,13 +131,14 @@ impl StateActionAnimation {
     }
 
     #[inline]
-    pub fn set_hit_motion(&mut self, enabled: bool) {
+    pub fn set_hit_motion(&mut self, enabled: bool) -> &mut Self {
         if enabled {
             self.flags |= SAA_FLAG_HIT_MOTION;
         }
         else {
             self.flags &= !SAA_FLAG_HIT_MOTION;
         }
+        self
     }
 
     #[inline]
@@ -163,13 +147,63 @@ impl StateActionAnimation {
     }
 
     #[inline]
-    pub fn set_shape_key(&mut self, enabled: bool) {
+    pub fn set_shape_key(&mut self, enabled: bool) -> &mut Self {
         if enabled {
             self.flags |= SAA_FLAG_SHAPE_KEY;
         }
         else {
             self.flags &= !SAA_FLAG_SHAPE_KEY;
         }
+        self
+    }
+
+    #[inline]
+    pub fn additive_blending(&self) -> bool {
+        self.flags & SAA_FLAG_ADDITIVE_BLENDING != 0
+    }
+
+    #[inline]
+    pub fn set_additive_blending(&mut self, enabled: bool) -> &mut Self {
+        if enabled {
+            self.flags |= SAA_FLAG_ADDITIVE_BLENDING;
+        }
+        else {
+            self.flags &= !SAA_FLAG_ADDITIVE_BLENDING;
+        }
+        self
+    }
+
+    #[inline]
+    pub fn skip_fade_in(&self) -> bool {
+        self.flags & SAA_FLAG_SKIP_FADE_IN != 0
+    }
+
+    #[inline]
+    pub fn set_skip_fade_in(&mut self, enabled: bool) -> &mut Self {
+        if enabled {
+            self.flags |= SAA_FLAG_SKIP_FADE_IN;
+        }
+        else {
+            self.flags &= !SAA_FLAG_SKIP_FADE_IN;
+        }
+        self
+    }
+
+    #[inline]
+    pub fn set_joint_weights_index(&mut self, joint_weights_index: u8) -> &mut Self {
+        self.joint_weights_index = joint_weights_index;
+        self
+    }
+
+    #[inline]
+    pub fn reuse_previous(&self) -> bool {
+        self.reuse_layer_id != 0
+    }
+
+    #[inline]
+    pub fn set_reuse_layer_id(&mut self, layer_id: u8) -> &mut Self {
+        self.reuse_layer_id = layer_id;
+        self
     }
 }
 
@@ -196,9 +230,9 @@ pub struct StateActionBase {
     pub first_frame: u32,
     pub last_frame: u32,
     pub fade_in_weight: f32,
+    pub fade_joint_weights_index: u8,
     pub keep_level: u16,
-    pub poise_level: u16,
-    pub animations: ArrayVec<StateActionAnimation, MAX_ACTION_ANIMATION>,
+    pub animations: ArrayVec<StateActionAnimation, MAX_ACTION_ANIMATIONS>,
 }
 
 interface!(StateActionAny, StateActionBase);
@@ -221,8 +255,8 @@ impl StateActionBase {
             first_frame: 0,
             last_frame: 0,
             fade_in_weight: 1.0,
+            fade_joint_weights_index: EMPTY_JOINT_WEIGHT_INDEX,
             keep_level: 0,
-            poise_level: 0,
             animations: Default::default(),
         }
     }
@@ -283,6 +317,7 @@ const _: () = {
     use std::ptr::DynMetadata;
     use std::{mem, ptr};
 
+    use crate::logic::action::dodge::{ArchivedStateActionDodge, StateActionDodge};
     use crate::logic::action::dodge_npc::{ArchivedStateActionDodgeNpc, StateActionDodgeNpc};
     use crate::logic::action::empty::{ArchivedStateActionEmpty, StateActionEmpty};
     use crate::logic::action::general::{ArchivedStateActionGeneral, StateActionGeneral};
@@ -319,6 +354,9 @@ const _: () = {
                 },
                 (GeneralNpc, GeneralNpc) => unsafe {
                     self.cast_unchecked::<StateActionGeneralNpc>() == other.cast_unchecked::<StateActionGeneralNpc>()
+                },
+                (Dodge, Dodge) => unsafe {
+                    self.cast_unchecked::<StateActionDodge>() == other.cast_unchecked::<StateActionDodge>()
                 },
                 (DodgeNpc, DodgeNpc) => unsafe {
                     self.cast_unchecked::<StateActionDodgeNpc>() == other.cast_unchecked::<StateActionDodgeNpc>()
@@ -366,6 +404,7 @@ const _: () = {
                     MoveTowardNpc => mem::transmute_copy::<usize, &ArchivedStateActionMoveTowardNpc>(&0),
                     General => mem::transmute_copy::<usize, &ArchivedStateActionGeneral>(&0),
                     GeneralNpc => mem::transmute_copy::<usize, &ArchivedStateActionGeneralNpc>(&0),
+                    Dodge => mem::transmute_copy::<usize, &ArchivedStateActionDodge>(&0),
                     DodgeNpc => mem::transmute_copy::<usize, &ArchivedStateActionDodgeNpc>(&0),
                     Hit => mem::transmute_copy::<usize, &ArchivedStateActionHit>(&0),
                     _ => unreachable!("pointer_metadata() Invalid ActionType"),
@@ -414,6 +453,7 @@ const _: () = {
                 MoveTowardNpc => serialize::<StateActionMoveTowardNpc, _>(self, serializer),
                 General => serialize::<StateActionGeneral, _>(self, serializer),
                 GeneralNpc => serialize::<StateActionGeneralNpc, _>(self, serializer),
+                Dodge => serialize::<StateActionDodge, _>(self, serializer),
                 DodgeNpc => serialize::<StateActionDodgeNpc, _>(self, serializer),
                 Hit => serialize::<StateActionHit, _>(self, serializer),
                 _ => unreachable!("serialize_unsized() Invalid ActionType"),
@@ -457,6 +497,7 @@ const _: () = {
                 MoveTowardNpc => deserialize::<StateActionMoveTowardNpc, _>(self, deserializer, out),
                 General => deserialize::<StateActionGeneral, _>(self, deserializer, out),
                 GeneralNpc => deserialize::<StateActionGeneralNpc, _>(self, deserializer, out),
+                Dodge => deserialize::<StateActionDodge, _>(self, deserializer, out),
                 DodgeNpc => deserialize::<StateActionDodgeNpc, _>(self, deserializer, out),
                 Hit => deserialize::<StateActionHit, _>(self, deserializer, out),
                 _ => unreachable!("deserialize_unsized() Invalid ActionType"),
@@ -473,6 +514,7 @@ const _: () = {
                     MoveTowardNpc => mem::transmute_copy::<usize, &StateActionMoveTowardNpc>(&0),
                     General => mem::transmute_copy::<usize, &StateActionGeneral>(&0),
                     GeneralNpc => mem::transmute_copy::<usize, &StateActionGeneralNpc>(&0),
+                    Dodge => mem::transmute_copy::<usize, &StateActionDodge>(&0),
                     DodgeNpc => mem::transmute_copy::<usize, &StateActionDodgeNpc>(&0),
                     Hit => mem::transmute_copy::<usize, &StateActionHit>(&0),
                     _ => unreachable!("deserialize_metadata() Invalid ActionType"),
@@ -677,6 +719,10 @@ pub struct ActionUpdateReturn {
     pub new_gravity: bool,
     pub clear_preinput: bool,
     pub derive_keeping: DeriveKeeping,
+
+    // TODO: remove character attributes from action returns.
+    pub poise_level: u16,
+    pub dodge_active: bool,
 }
 
 // impl Default for ActionUpdateReturn {
@@ -701,6 +747,8 @@ impl ActionUpdateReturn {
             new_gravity: true,
             clear_preinput: false,
             derive_keeping: DeriveKeeping::default(),
+            poise_level: 0,
+            dodge_active: false,
         }
     }
 
@@ -795,8 +843,8 @@ impl LogicActionBase {
             first_frame: self.first_frame,
             last_frame: self.last_frame,
             fade_in_weight: self.fade_in_weight,
+            fade_joint_weights_index: EMPTY_JOINT_WEIGHT_INDEX,
             keep_level: self.keep_level,
-            poise_level: self.poise_level,
             animations: Default::default(),
         }
     }
@@ -807,7 +855,6 @@ impl LogicActionBase {
         self.last_frame = state.last_frame;
         self.fade_in_weight = state.fade_in_weight;
         self.keep_level = state.keep_level;
-        self.poise_level = state.poise_level;
     }
 
     pub fn start(&mut self, ctx: &ContextUpdateEx, _ctxa: &mut ContextAction, args: &ActionStartArgs) -> XResult<()> {
@@ -980,3 +1027,31 @@ impl DeriveKeeping {
 }
 
 rkyv_self!(DeriveKeeping);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::sb;
+
+    #[test]
+    fn test_state_action_animation_flags() {
+        let anim = StateActionAnimation::new(sb!("run.ozz"), 1, 0.5, 0.5);
+        assert!(!anim.weapon_control());
+        assert!(!anim.hit_motion());
+        assert!(!anim.shape_key());
+        assert!(!anim.additive_blending());
+        assert!(!anim.skip_fade_in());
+
+        let mut anim = StateActionAnimation::new(sb!("run.ozz"), 1, 0.5, 0.5);
+        anim.set_weapon_control(true)
+            .set_hit_motion(true)
+            .set_shape_key(true)
+            .set_additive_blending(true)
+            .set_skip_fade_in(true);
+        assert!(anim.weapon_control());
+        assert!(anim.hit_motion());
+        assert!(anim.shape_key());
+        assert!(anim.additive_blending());
+        assert!(anim.skip_fade_in());
+    }
+}
