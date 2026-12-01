@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use critical_point_macros::csharp_out;
 use glam_ext::Vec2xz;
 use std::fmt::Debug;
@@ -40,7 +41,11 @@ pub struct LogicActionEmpty {
 extend!(LogicActionEmpty, LogicActionBase);
 
 impl LogicActionEmpty {
-    pub fn new(ctx: &mut ContextUpdateEx, inst: Rc<InstActionEmpty>) -> LogicActionEmpty {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst: Rc<InstActionEmpty>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> LogicActionEmpty {
         LogicActionEmpty {
             _base: LogicActionBase::new(ctx.identity.gen_action_id(), inst),
         }

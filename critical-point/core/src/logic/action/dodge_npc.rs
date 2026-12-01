@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use critical_point_macros::csharp_out;
 use glam::Vec3A;
 use glam_ext::Vec2xz;
@@ -14,7 +15,7 @@ use crate::logic::game::ContextUpdateEx;
 use crate::ok_or;
 use crate::utils::{
     ActionType, Castable, LEVEL_IDLE, RotationReference, TimeRange, XResult, ease_in_out_quad, extend, lerp, lerp_with,
-    loose_ge, loose_le, quat_from_default_toward_rot_y, quat_from_default_toward_xz, ratio_warpping, xresf,
+    loose_ge, loose_le, quat_from_default_toward_rot_y, ratio_warpping, xresf,
 };
 
 #[repr(C)]
@@ -23,7 +24,7 @@ use crate::utils::{
 #[rkyv(derive(Debug))]
 pub struct StateActionDodgeNpc {
     pub _base: StateActionBase,
-    pub current_time: f32,
+    pub anim_time: f32,
     pub dodge_index0: u32,
     pub dodge_angle_diff: f32,
     pub move_scale: f32,
@@ -42,7 +43,7 @@ impl_state_action!(StateActionDodgeNpc, DodgeNpc, "DodgeNpc");
 pub(crate) struct LogicActionDodgeNpc {
     _base: LogicActionBase,
     inst: Rc<InstActionDodgeNpc>,
-    current_time: f32,
+    anim_time: f32,
     dodge_index0: u32,
     dodge_angle_diff: f32,
     move_scale: f32,
@@ -56,7 +57,11 @@ pub(crate) struct LogicActionDodgeNpc {
 extend!(LogicActionDodgeNpc, LogicActionBase);
 
 impl LogicActionDodgeNpc {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionDodgeNpc>) -> XResult<LogicActionDodgeNpc> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionDodgeNpc>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionDodgeNpc> {
         let root_motion = LogicMultiRootMotion::new(ctx, inst_act.anim_dodges.iter().map(|d| &d.anim))?;
         Ok(LogicActionDodgeNpc {
             _base: LogicActionBase {
@@ -64,7 +69,7 @@ impl LogicActionDodgeNpc {
                 ..LogicActionBase::new(ctx.identity.gen_action_id(), inst_act.clone())
             },
             inst: inst_act,
-            current_time: 0.0,
+            anim_time: 0.0,
             dodge_index0: u32::MAX,
             dodge_angle_diff: 0.0,
             move_scale: 1.0,
@@ -90,7 +95,7 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
         let state = state.cast::<StateActionDodgeNpc>()?;
 
         self._base.restore(&state._base);
-        self.current_time = state.current_time;
+        self.anim_time = state.anim_time;
         self.dodge_index0 = state.dodge_index0;
         self.dodge_angle_diff = state.dodge_angle_diff;
         self.move_scale = state.move_scale;
@@ -110,7 +115,7 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
     ) -> XResult<ActionStartReturn> {
         self._base.start(ctx, ctxa, args)?;
 
-        self.current_time = 0.0;
+        self.anim_time = 0.0;
         self.current_rotation = ctxa.chara_phy.direction_xz().to_angle();
         self.from_rotation = 0.0;
         self.to_rotation = 0.0;
@@ -139,17 +144,28 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
         let inst = self.inst.clone();
         let res = inst.find_dodge_by_angle(dodge_angle);
         self.dodge_index0 = res.index0;
-        self.dodge_angle_diff = res.angle_diff;
-        // println!(
-        //     "dodge_index0={}, res.angle_diff={}, dodge_angle_diff={:?}",
-        //     self.dodge_index0, res.angle_diff, self.dodge_angle_diff
-        // );
+        // TODO: fix this (hard code to distinguish Back&Front) !!!!!!
+        if inst.anim_dodges.len() <= 1 {
+            self.dodge_angle_diff = 0.0;
+        }
+        else {
+            self.dodge_angle_diff = res.angle_diff;
+        }
+        log::debug!(
+            "LogicActionDodgeNpc::start() chara_id={}, dodge_angle={}, target_distance={:?}, dodge_index0={} dodge_index0={}",
+            ctxa.chara_id,
+            dodge_angle,
+            target_distance,
+            res.index0,
+            res.angle_diff,
+        );
 
         // Setup root motion and distance scaling
         self.root_motion.set_local_id(self.dodge_index0 as u16, 0.0)?;
         let whole_pos = self
             .root_motion
             .track(self.dodge_index0 as u16)
+            .expect("dodge animation should have root motion")
             .whole_position(RootTrackName::Default);
         let default_dist = Vec2xz::new(whole_pos.x, whole_pos.z).length();
         match target_distance {
@@ -169,8 +185,8 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
         let inst = self.inst.clone();
         let dodge = &inst.anim_dodges[self.dodge_index0 as usize];
 
-        let prev_time = self.current_time;
-        self.current_time = (self.current_time + ctxa.time_step).clamp(0.0, dodge.anim.duration);
+        let prev_time = self.anim_time;
+        self.anim_time = (self.anim_time + ctxa.time_step).clamp(0.0, dodge.anim.duration);
         self.keep_level = *dodge.keep_levels.find_value(0.0).unwrap_or(&LEVEL_IDLE);
         self.poise_level = 0; // TODO: implement poise level attributes;
 
@@ -181,21 +197,21 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
         self.try_trigger_rotation(ctxa, dodge, prev_time);
         self.update_rotation();
 
-        self.root_motion
-            .update(dodge.anim.ratio_saturating(self.current_time))?;
+        self.root_motion.update(dodge.anim.ratio_saturating(self.anim_time))?;
 
         let curr_dir = Vec2xz::from_angle(self.current_rotation);
         let mut ret = ActionUpdateReturn::new(curr_dir);
 
         let vel = self.root_motion.position_delta() * ctxa.frac_1_time_step;
-        let rot = quat_from_default_toward_rot_y(self.current_rotation);
+        let rot = quat_from_default_toward_rot_y(self.current_rotation + self.dodge_angle_diff);
+        // let rot = quat_from_default_toward_rot_y(self.current_rotation);
         let rotated_vel = rot * vel;
         let scaled_vel = rotated_vel * Vec3A::new(self.move_scale, 1.0, self.move_scale);
         ret.set_velocity(scaled_vel);
 
         ret.new_gravity = loose_le!(scaled_vel.y, 0.0, 1e-3);
 
-        if loose_ge!(self.current_time, dodge.anim.duration) {
+        if loose_ge!(self.anim_time, dodge.anim.duration) {
             self.stop(ctx, ctxa)?;
         }
 
@@ -205,10 +221,10 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
 
     fn save(&self) -> Box<dyn StateActionAny> {
         let dodge0 = &self.inst.anim_dodges[self.dodge_index0 as usize];
-        let ratio = ratio_warpping(self.current_time, dodge0.anim.duration);
+        let ratio = ratio_warpping(self.anim_time, dodge0.anim.duration);
         let mut state = Box::new(StateActionDodgeNpc {
             _base: self._base.save(self.typ()),
-            current_time: self.current_time,
+            anim_time: self.anim_time,
             dodge_index0: self.dodge_index0,
             dodge_angle_diff: self.dodge_angle_diff,
             from_rotation: self.from_rotation,
@@ -228,7 +244,7 @@ unsafe impl LogicActionAny for LogicActionDodgeNpc {
 
 impl LogicActionDodgeNpc {
     fn try_trigger_rotation(&mut self, ctxa: &ContextAction, dodge: &InstActionDodgeNpcDodge, prev_time: f32) {
-        let time_range = TimeRange::new(prev_time, self.current_time);
+        let time_range = TimeRange::new(prev_time, self.anim_time);
         if !time_range.contains_lc(dodge.rotation_start) {
             return;
         }
@@ -266,7 +282,7 @@ impl LogicActionDodgeNpc {
 
         let t = clamped_diff.abs() / max_angle;
         let duration = lerp(dodge.rotation_duration.min, dodge.rotation_duration.max, t);
-        self.rotation_time = TimeRange::new(self.current_time, self.current_time + duration);
+        self.rotation_time = TimeRange::new(self.anim_time, self.anim_time + duration);
     }
 
     fn update_rotation(&mut self) {
@@ -274,12 +290,12 @@ impl LogicActionDodgeNpc {
             return;
         }
 
-        if self.rotation_time.contains_lc(self.current_time) {
-            let t = (self.current_time - self.rotation_time.begin) / self.rotation_time.duration();
+        if self.rotation_time.contains_lc(self.anim_time) {
+            let t = (self.anim_time - self.rotation_time.begin) / self.rotation_time.duration();
             self.current_rotation = lerp_with(self.from_rotation, self.to_rotation, t, ease_in_out_quad);
         }
         else {
-            debug_assert!(self.current_time >= self.rotation_time.end);
+            debug_assert!(self.anim_time >= self.rotation_time.end);
             self.current_rotation = self.to_rotation;
             self.from_rotation = 0.0;
             self.to_rotation = 0.0;
