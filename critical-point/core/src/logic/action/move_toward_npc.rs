@@ -1,8 +1,8 @@
+use crate::animation::JointWeightsTable;
+use critical_point_macros::{csharp_enum, csharp_out};
 use std::rc::Rc;
 
-use critical_point_macros::{csharp_enum, csharp_out};
-
-use crate::consts::MAX_ACTION_ANIMATION;
+use crate::consts::MAX_ACTION_ANIMATIONS;
 use crate::instance::InstActionMoveTowardNpc;
 use crate::logic::action::base::{
     ActionStartArgs, ActionStartReturn, ActionUpdateReturn, ContextAction, LogicActionAny, LogicActionBase,
@@ -60,7 +60,11 @@ pub(crate) struct LogicActionMoveTowardNpc {
 extend!(LogicActionMoveTowardNpc, LogicActionBase);
 
 impl LogicActionMoveTowardNpc {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionMoveTowardNpc>) -> XResult<LogicActionMoveTowardNpc> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionMoveTowardNpc>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionMoveTowardNpc> {
         Ok(LogicActionMoveTowardNpc {
             _base: LogicActionBase {
                 keep_level: LEVEL_MOVE,
@@ -100,7 +104,7 @@ unsafe impl LogicActionAny for LogicActionMoveTowardNpc {
             _base: self._base.save(self.typ()),
         });
 
-        debug_assert!(self.prev_anim_queue.len() + 1 <= MAX_ACTION_ANIMATION);
+        debug_assert!(self.prev_anim_queue.len() + 1 <= MAX_ACTION_ANIMATIONS);
         state.animations.extend(self.prev_anim_queue.iter().cloned());
         state.animations.push(StateActionAnimation::default());
         state
