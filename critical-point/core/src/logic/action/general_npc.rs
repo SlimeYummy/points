@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use core::f32;
 use critical_point_macros::csharp_out;
 use glam_ext::Vec2xz;
@@ -23,7 +24,7 @@ use crate::utils::{
 #[rkyv(derive(Debug))]
 pub struct StateActionGeneralNpc {
     pub _base: StateActionBase,
-    pub current_time: f32,
+    pub anim_time: f32,
 
     pub from_rotation: f32,
     pub to_rotation: f32,
@@ -45,7 +46,7 @@ impl_state_action!(StateActionGeneralNpc, GeneralNpc, "GeneralNpc");
 pub(crate) struct LogicActionGeneralNpc {
     _base: LogicActionBase,
     inst: Rc<InstActionGeneralNpc>,
-    current_time: f32,
+    anim_time: f32,
 
     from_rotation: f32,
     to_rotation: f32,
@@ -62,7 +63,11 @@ pub(crate) struct LogicActionGeneralNpc {
 extend!(LogicActionGeneralNpc, LogicActionBase);
 
 impl LogicActionGeneralNpc {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionGeneralNpc>) -> XResult<LogicActionGeneralNpc> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionGeneralNpc>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionGeneralNpc> {
         Ok(LogicActionGeneralNpc {
             _base: LogicActionBase {
                 keep_level: *inst_act.keep_levels.find_value(0.0).unwrap_or(&LEVEL_IDLE),
@@ -73,7 +78,7 @@ impl LogicActionGeneralNpc {
                 ..LogicActionBase::new(ctx.identity.gen_action_id(), inst_act.clone())
             },
             inst: inst_act.clone(),
-            current_time: 0.0,
+            anim_time: 0.0,
 
             from_rotation: 0.0,
             current_rotation: 0.0,
@@ -102,7 +107,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
         let state = state.cast::<StateActionGeneralNpc>()?;
 
         self._base.restore(&state._base);
-        self.current_time = state.current_time;
+        self.anim_time = state.anim_time;
 
         self.from_rotation = state.from_rotation;
         self.to_rotation = state.to_rotation;
@@ -125,7 +130,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
     ) -> XResult<ActionStartReturn> {
         self._base.start(ctx, ctxa, args)?;
 
-        self.current_time = 0.0;
+        self.anim_time = 0.0;
 
         self.from_rotation = 0.0;
         self.to_rotation = 0.0;
@@ -143,9 +148,9 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
     fn update(&mut self, ctx: &mut ContextUpdateEx, ctxa: &mut ContextAction) -> XResult<ActionUpdateReturn> {
         self._base.update(ctx, ctxa)?;
 
-        let prev_time = self.current_time;
-        self.current_time = (self.current_time + ctxa.time_step).clamp(0.0, self.inst.anim_main.duration);
-        // self.poise_level = match self.inst.attributes.find_value(self.current_time) {
+        let prev_time = self.anim_time;
+        self.anim_time = (self.anim_time + ctxa.time_step).clamp(0.0, self.inst.anim_main.duration);
+        // self.poise_level = match self.inst.attributes.find_value(self.anim_time) {
         //     Some(v) => v.poise_level,
         //     None => 0,
         // };
@@ -158,7 +163,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
         self.update_rotation();
 
         self.root_motion
-            .update(self.inst.anim_main.ratio_saturating(self.current_time))?;
+            .update(self.inst.anim_main.ratio_saturating(self.anim_time))?;
 
         let curr_dir = Vec2xz::from_angle(self.current_rotation);
         let mut ret = ActionUpdateReturn::new(curr_dir);
@@ -173,7 +178,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
 
         ret.new_gravity = loose_le!(self.root_motion.position().y, 0.0, 1e-3);
 
-        if loose_ge!(self.current_time, self.inst.anim_main.duration) {
+        if loose_ge!(self.anim_time, self.inst.anim_main.duration) {
             self.stop(ctx, ctxa)?;
         }
         Ok(ret)
@@ -182,7 +187,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
     fn save(&self) -> Box<dyn StateActionAny> {
         let mut state = Box::new(StateActionGeneralNpc {
             _base: self._base.save(self.typ()),
-            current_time: self.current_time,
+            anim_time: self.anim_time,
 
             from_rotation: self.from_rotation,
             to_rotation: self.to_rotation,
@@ -196,7 +201,7 @@ unsafe impl LogicActionAny for LogicActionGeneralNpc {
             root_motion: self.root_motion.save(),
         });
 
-        let ratio = self.inst.anim_main.ratio_saturating(self.current_time);
+        let ratio = self.inst.anim_main.ratio_saturating(self.anim_time);
         state
             .animations
             .push(StateActionAnimation::new_with_anim(&self.inst.anim_main, ratio, 1.0));
@@ -214,7 +219,7 @@ impl LogicActionGeneralNpc {
         for movements in self
             .inst
             .adjust_movements
-            .find_values((prev_time, self.current_time).into())
+            .find_values((prev_time, self.anim_time).into())
         {
             match movements {
                 InstActionGeneralNpcMovement::Translation(trans) => {
@@ -242,7 +247,7 @@ impl LogicActionGeneralNpc {
                     }
 
                     self.translation_fade_ratio = trans.fade_ratio.clamp(0.0, 0.5);
-                    self.translation_time = TimeRange::new(self.current_time, self.current_time + trans.duration);
+                    self.translation_time = TimeRange::new(self.anim_time, self.anim_time + trans.duration);
                 }
                 InstActionGeneralNpcMovement::Rotation(rot) => {
                     let target_chara_pos = ok_or!(ai_thinking.target_chara_pos(); continue);
@@ -254,7 +259,7 @@ impl LogicActionGeneralNpc {
                     }
                     target_dir = target_dir.normalize();
 
-                    self.rotation_time = TimeRange::new(self.current_time, self.current_time + rot.duration);
+                    self.rotation_time = TimeRange::new(self.anim_time, self.anim_time + rot.duration);
                     let chara_dir = ctxa.chara_phy.direction_xz();
                     self.from_rotation = chara_dir.to_angle();
 
@@ -278,12 +283,12 @@ impl LogicActionGeneralNpc {
             return;
         }
 
-        if self.rotation_time.contains_lc(self.current_time) {
-            let t = (self.current_time - self.rotation_time.begin) / self.rotation_time.duration();
+        if self.rotation_time.contains_lc(self.anim_time) {
+            let t = (self.anim_time - self.rotation_time.begin) / self.rotation_time.duration();
             self.current_rotation = lerp_with(self.from_rotation, self.to_rotation, t, ease_in_out_quad);
         }
         else {
-            debug_assert!(self.current_time >= self.rotation_time.end);
+            debug_assert!(self.anim_time >= self.rotation_time.end);
             self.current_rotation = self.to_rotation;
             self.from_rotation = 0.0;
             self.to_rotation = 0.0;
@@ -297,9 +302,9 @@ impl LogicActionGeneralNpc {
             return 1.0;
         }
 
-        if self.translation_time.contains_lc(self.current_time) {
+        if self.translation_time.contains_lc(self.anim_time) {
             // TODO: replace lerp_trapezoid_with.
-            let t = (self.current_time - self.translation_time.begin) / self.translation_time.duration();
+            let t = (self.anim_time - self.translation_time.begin) / self.translation_time.duration();
             lerp_trapezoid_with(
                 1.0,
                 self.translation_speed_ratio,
@@ -309,7 +314,7 @@ impl LogicActionGeneralNpc {
             )
         }
         else {
-            debug_assert!(self.current_time >= self.translation_time.end);
+            debug_assert!(self.anim_time >= self.translation_time.end);
             self.translation_time = TimeRange::EMPTY;
             self.translation_speed_ratio = 1.0;
             1.0

@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use critical_point_macros::{csharp_enum, csharp_out};
 use glam::{Vec3A, Vec3Swizzles};
 use glam_ext::Vec2xz;
@@ -6,7 +7,7 @@ use std::f32::consts::PI;
 use std::fmt::Debug;
 use std::rc::Rc;
 
-use crate::consts::MAX_ACTION_ANIMATION;
+use crate::consts::MAX_ACTION_ANIMATIONS;
 use crate::instance::{InstActionMoveFreeNpc, InstAnimation};
 use crate::logic::action::base::{
     ActionStartArgs, ActionStartReturn, ActionUpdateReturn, ContextAction, LogicActionAny, LogicActionBase,
@@ -47,7 +48,7 @@ pub struct StateActionMoveFreeNpc {
     pub _base: StateActionBase,
 
     pub mode: ActionMoveFreeNpcMode,
-    pub current_time: f32,
+    pub anim_time: f32,
     pub local_fade_in_weight: f32,
 
     pub stop_anim_idx: u16,
@@ -75,7 +76,7 @@ pub(crate) struct LogicActionMoveFreeNpc {
     turn_cos_step: f32,
 
     mode: ActionMoveFreeNpcMode,
-    current_time: f32,
+    anim_time: f32,
     local_fade_in_weight: f32,
 
     stop_anim_idx: u16,
@@ -88,7 +89,11 @@ pub(crate) struct LogicActionMoveFreeNpc {
 extend!(LogicActionMoveFreeNpc, LogicActionBase);
 
 impl LogicActionMoveFreeNpc {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionMoveFreeNpc>) -> XResult<LogicActionMoveFreeNpc> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionMoveFreeNpc>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionMoveFreeNpc> {
         let root_motion =
             LogicMultiRootMotion::new_with_capacity(ctx, inst_act.animations(), inst_act.animations_count())?;
 
@@ -106,7 +111,7 @@ impl LogicActionMoveFreeNpc {
             turn_cos_step,
 
             mode: ActionMoveFreeNpcMode::Start,
-            current_time: 0.0,
+            anim_time: 0.0,
             local_fade_in_weight: 1.0,
 
             stop_anim_idx: u16::MAX,
@@ -132,7 +137,7 @@ unsafe impl LogicActionAny for LogicActionMoveFreeNpc {
 
         self._base.restore(&state._base);
         self.mode = state.mode;
-        self.current_time = state.current_time;
+        self.anim_time = state.anim_time;
         self.local_fade_in_weight = state.local_fade_in_weight;
         self.stop_anim_idx = state.stop_anim_idx;
         self.prepare_stop_time = state.prepare_stop_time;
@@ -150,14 +155,14 @@ unsafe impl LogicActionAny for LogicActionMoveFreeNpc {
         let mut state = Box::new(StateActionMoveFreeNpc {
             _base: self._base.save(self.typ()),
             mode: self.mode,
-            current_time: self.current_time,
+            anim_time: self.anim_time,
             local_fade_in_weight: self.local_fade_in_weight,
             stop_anim_idx: self.stop_anim_idx,
             prepare_stop_time: self.prepare_stop_time,
             root_motion: self.root_motion.save(),
         });
 
-        debug_assert!(self.prev_anim_queue.len() + 1 <= MAX_ACTION_ANIMATION);
+        debug_assert!(self.prev_anim_queue.len() + 1 <= MAX_ACTION_ANIMATIONS);
         state.animations.extend(self.prev_anim_queue.iter().cloned());
         state.animations.push(self.save_current_animation());
         state
@@ -185,7 +190,7 @@ unsafe impl LogicActionAny for LogicActionMoveFreeNpc {
         if let Operation::Enter(new_mode) = res.operation {
             // Save previous animation
             self.prev_anim_queue.push(self.save_current_animation());
-            while self.prev_anim_queue.len() >= MAX_ACTION_ANIMATION {
+            while self.prev_anim_queue.len() >= MAX_ACTION_ANIMATIONS {
                 self.prev_anim_queue.remove(0);
             }
 
@@ -267,7 +272,7 @@ impl LogicActionMoveFreeNpc {
     #[inline]
     fn init_anim(&mut self, mode: ActionMoveFreeNpcMode) {
         self.mode = mode;
-        self.current_time = 0.0;
+        self.anim_time = 0.0;
         self.local_fade_in_weight = 1.0;
     }
 
@@ -294,11 +299,11 @@ impl LogicActionMoveFreeNpc {
         let chara_dir = ctxa.chara_phy.direction_xz();
         let mut res = UpdateRes::new(chara_dir);
 
-        self.current_time += ctxa.time_step;
+        self.anim_time += ctxa.time_step;
         self.handle_fade_in(&inst_act.anim_start, ctxa.time_step);
 
         self.root_motion
-            .update(inst_act.anim_start.ratio_saturating(self.current_time))?;
+            .update(inst_act.anim_start.ratio_saturating(self.anim_time))?;
 
         let delta_pos = self.root_motion.position_delta();
         res.new_speed_xz = delta_pos.xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
@@ -322,7 +327,7 @@ impl LogicActionMoveFreeNpc {
 
         if loose_le!(move_dir.length(), 0.0) {
             if self.stop_anim_idx == u16::MAX {
-                let anim_ratio = inst_act.anim_start.ratio_saturating(self.current_time);
+                let anim_ratio = inst_act.anim_start.ratio_saturating(self.anim_time);
                 if let Some((stop_idx, stop_time)) =
                     self.find_stop_by_anim_ratio(&inst_act.anim_start, anim_ratio, false)
                 {
@@ -330,7 +335,7 @@ impl LogicActionMoveFreeNpc {
                 }
                 else {
                     if let Some((stop_idx, stop_time)) = self.find_stop_by_anim_ratio(&inst_act.anim_move, 0.0, true) {
-                        self.set_prepare_stop(stop_idx, stop_time + inst_act.anim_start.duration - self.current_time);
+                        self.set_prepare_stop(stop_idx, stop_time + inst_act.anim_start.duration - self.anim_time);
                     }
                     else {
                         res.exit();
@@ -346,12 +351,12 @@ impl LogicActionMoveFreeNpc {
 
         // Check preparing stop
         if self.stop_anim_idx != u16::MAX {
-            if loose_ge!(self.current_time, self.prepare_stop_time) {
+            if loose_ge!(self.anim_time, self.prepare_stop_time) {
                 res.enter(ActionMoveFreeNpcMode::Stop);
             }
         }
         else {
-            if loose_ge!(self.current_time, inst_act.anim_start.duration) {
+            if loose_ge!(self.anim_time, inst_act.anim_start.duration) {
                 res.enter(ActionMoveFreeNpcMode::Move);
             }
         }
@@ -384,11 +389,11 @@ impl LogicActionMoveFreeNpc {
             }
         };
 
-        self.current_time += ctxa.time_step;
+        self.anim_time += ctxa.time_step;
         self.handle_fade_in(&inst_act.anim_move, ctxa.time_step);
 
         self.root_motion
-            .update(inst_act.anim_move.ratio_unsafe(self.current_time))?;
+            .update(inst_act.anim_move.ratio_unsafe(self.anim_time))?;
 
         let delta_pos = self.root_motion.position_delta();
         res.new_speed_xz = delta_pos.xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
@@ -397,7 +402,7 @@ impl LogicActionMoveFreeNpc {
 
         if loose_le!(move_dir.length(), 0.0) {
             if self.stop_anim_idx == u16::MAX {
-                let anim_ratio = inst_act.anim_move.ratio_warpping(self.current_time);
+                let anim_ratio = inst_act.anim_move.ratio_warpping(self.anim_time);
                 match self.find_stop_by_anim_ratio(&inst_act.anim_move, anim_ratio, true) {
                     Some((stop_idx, stop_time)) => self.set_prepare_stop(stop_idx, stop_time),
                     None => {
@@ -414,7 +419,7 @@ impl LogicActionMoveFreeNpc {
 
         // Check preparing stop
         if self.stop_anim_idx != u16::MAX {
-            if loose_ge!(self.current_time, self.prepare_stop_time) {
+            if loose_ge!(self.anim_time, self.prepare_stop_time) {
                 res.enter(ActionMoveFreeNpcMode::Stop);
             }
         }
@@ -458,17 +463,17 @@ impl LogicActionMoveFreeNpc {
             }
         };
 
-        self.current_time += ctxa.time_step;
+        self.anim_time += ctxa.time_step;
         self.handle_fade_in(&stop.anim, ctxa.time_step);
 
-        self.root_motion.update(stop.anim.ratio_saturating(self.current_time))?;
+        self.root_motion.update(stop.anim.ratio_saturating(self.anim_time))?;
 
         let delta_pos = self.root_motion.position_delta();
         res.new_speed_xz = delta_pos.xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
         res.new_speed_y = delta_pos.y * ctxa.frac_1_time_step;
         res.new_gravity = loose_le!(self.root_motion.position().y, 0.0, 1e-3);
 
-        if loose_ge!(self.current_time, stop.anim.duration) {
+        if loose_ge!(self.anim_time, stop.anim.duration) {
             res.exit();
         }
         Ok(res)
@@ -520,7 +525,7 @@ impl LogicActionMoveFreeNpc {
             1.0 - anim_ratio + stop_ratio
         };
 
-        let prepare_stop_time = self.current_time + delta_ratio * inst_anim.duration;
+        let prepare_stop_time = self.anim_time + delta_ratio * inst_anim.duration;
         Some((stop_idx as u16, prepare_stop_time))
     }
 
@@ -528,18 +533,18 @@ impl LogicActionMoveFreeNpc {
         let (anim, ratio) = match self.mode {
             ActionMoveFreeNpcMode::Start => {
                 let anim = &self.inst.anim_start;
-                (anim, anim.ratio_saturating(self.current_time))
+                (anim, anim.ratio_saturating(self.anim_time))
             }
             ActionMoveFreeNpcMode::Move => {
                 let anim = &self.inst.anim_move;
-                (anim, anim.ratio_warpping(self.current_time))
+                (anim, anim.ratio_warpping(self.anim_time))
             }
             ActionMoveFreeNpcMode::Stop => {
                 let anim = match self.inst.stops.get(self.stop_anim_idx as usize) {
                     Some(stop) => &stop.anim,
                     None => &self.inst.anim_move,
                 };
-                (anim, anim.ratio_saturating(self.current_time))
+                (anim, anim.ratio_saturating(self.anim_time))
             }
         };
 
