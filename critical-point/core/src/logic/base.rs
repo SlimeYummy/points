@@ -469,7 +469,7 @@ mod tests {
                 hit_events: vec![HitCharacterEvent {
                     src_chara_id: NumID(100),
                     dst_chara_id: NumID(101),
-                    group: sb!("group-name"),
+                    hit_group: sb!("group-name"),
                     ..Default::default()
                 }],
             }),
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(state_game_update.hit_events[0], HitCharacterEvent {
             src_chara_id: NumID(100),
             dst_chara_id: NumID(101),
-            group: sb!("group-name"),
+            hit_group: sb!("group-name"),
             ..Default::default()
         });
     }
@@ -539,10 +539,11 @@ mod tests {
             Box::new(StateCharacterInit {
                 _base: StateBase::new(NumID(1110), StateType::CharacterInit, LogicType::Character),
                 is_player: true,
-                skeleton_files: sb!("skeleton_file.ozz"),
+                skeleton_files: sb!("skeleton_file.*"),
+                joint_weights_table: true,
                 animation_metas: vec![
-                    AnimationFileMeta::new(sb!("animation_file_1.ozz"), false, false, false),
-                    AnimationFileMeta::new(sb!("animation_file_2.ozz"), true, true, false),
+                    AnimationFileMeta::new(sb!("animation_file_1.*"), false, false, false),
+                    AnimationFileMeta::new(sb!("animation_file_2.*"), true, true, false),
                 ],
                 view_model: "model.vrm".to_string(),
                 init_position: Vec3A::new(1.0, 2.0, 3.0).into(),
@@ -558,10 +559,10 @@ mod tests {
         assert_eq!(state_player_new.typ, StateType::CharacterInit);
         assert_eq!(state_player_new.logic_typ, LogicType::Character);
         assert_eq!(state_player_new.is_player, true);
-        assert_eq!(state_player_new.skeleton_files, "skeleton_file.ozz");
+        assert_eq!(state_player_new.skeleton_files, "skeleton_file.*");
         assert_eq!(state_player_new.animation_metas, vec![
-            AnimationFileMeta::new(sb!("animation_file_1.ozz"), false, false, false),
-            AnimationFileMeta::new(sb!("animation_file_2.ozz"), true, true, false),
+            AnimationFileMeta::new(sb!("animation_file_1.*"), false, false, false),
+            AnimationFileMeta::new(sb!("animation_file_2.*"), true, true, false),
         ]);
         assert_eq!(state_player_new.view_model, "model.vrm");
 
@@ -583,7 +584,7 @@ mod tests {
                     direction: Vec2xz::X,
                     body_ids: smallvec![BodyID(22)],
                     box_pairs: smallvec![StateCharaHitBoxPair {
-                        box_index: 10,
+                        box_id: 10,
                         dst_chara_id: NumID(101),
                         last_hit_time: 1.5,
                         hit_times: 2,
@@ -613,7 +614,7 @@ mod tests {
         assert_eq!(state_player_update.physics.body_ids.as_slice(), &[BodyID(22)]);
         assert_eq!(state_player_update.physics.box_pairs.as_slice(), &[
             StateCharaHitBoxPair {
-                box_index: 10,
+                box_id: 10,
                 dst_chara_id: NumID(101),
                 last_hit_time: 1.5,
                 hit_times: 2,
