@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use core::f32;
 use critical_point_macros::csharp_out;
 use glam_ext::Vec2xz;
@@ -16,8 +17,8 @@ use crate::logic::action::{ActionStartArgs, DeriveKeeping};
 use crate::logic::game::ContextUpdateEx;
 use crate::ok_or;
 use crate::utils::{
-    ActionType, Castable, LEVEL_IDLE, TimeRange, XResult, ease_in_out_quad, extend, lerp_with, loose_ge,
-    loose_le, quat_from_default_toward_xz, xresf,
+    ActionType, Castable, LEVEL_IDLE, TimeRange, XResult, ease_in_out_quad, extend, lerp_with, loose_ge, loose_le,
+    quat_from_default_toward_xz, xresf,
 };
 
 #[repr(C)]
@@ -26,7 +27,7 @@ use crate::utils::{
 #[rkyv(derive(Debug))]
 pub struct StateActionGeneral {
     pub _base: StateActionBase,
-    pub current_time: f32,
+    pub anim_time: f32,
     pub from_rotation: f32,
     pub to_rotation: f32,
     pub current_rotation: f32,
@@ -43,7 +44,7 @@ pub(crate) struct LogicActionGeneral {
     _base: LogicActionBase,
     inst: Rc<InstActionGeneral>,
     player_inputs: Option<RefInputEventQueue>,
-    current_time: f32,
+    anim_time: f32,
     from_rotation: f32,
     to_rotation: f32,
     current_rotation: f32,
@@ -54,7 +55,11 @@ pub(crate) struct LogicActionGeneral {
 extend!(LogicActionGeneral, LogicActionBase);
 
 impl LogicActionGeneral {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionGeneral>) -> XResult<LogicActionGeneral> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionGeneral>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionGeneral> {
         Ok(LogicActionGeneral {
             _base: LogicActionBase {
                 keep_level: *inst_act.keep_levels.find_value(0.0).unwrap_or(&LEVEL_IDLE),
@@ -66,7 +71,7 @@ impl LogicActionGeneral {
             },
             inst: inst_act.clone(),
             player_inputs: None,
-            current_time: 0.0,
+            anim_time: 0.0,
             from_rotation: 0.0,
             current_rotation: 0.0,
             to_rotation: 0.0,
@@ -89,7 +94,7 @@ unsafe impl LogicActionAny for LogicActionGeneral {
         let state = state.cast::<StateActionGeneral>()?;
 
         self._base.restore(&state._base);
-        self.current_time = state.current_time;
+        self.anim_time = state.anim_time;
         self.from_rotation = state.from_rotation;
         self.to_rotation = state.to_rotation;
         self.current_rotation = state.current_rotation;
@@ -110,7 +115,7 @@ unsafe impl LogicActionAny for LogicActionGeneral {
             self.player_inputs = Some(ctx.input.player_inputs(ctxa.chara_id)?);
         }
 
-        self.current_time = 0.0;
+        self.anim_time = 0.0;
         self.from_rotation = 0.0;
         self.to_rotation = 0.0;
         self.current_rotation = ctxa.chara_phy.direction_xz().to_angle();
@@ -127,14 +132,10 @@ unsafe impl LogicActionAny for LogicActionGeneral {
     fn update(&mut self, ctx: &mut ContextUpdateEx, ctxa: &mut ContextAction) -> XResult<ActionUpdateReturn> {
         self._base.update(ctx, ctxa)?;
 
-        let prev_time = self.current_time;
-        self.current_time = (self.current_time + ctxa.time_step).clamp(0.0, self.inst.anim_main.duration);
-        self.keep_level = *self
-            .inst
-            .keep_levels
-            .find_value(self.current_time)
-            .unwrap_or(&LEVEL_IDLE);
-        self.poise_level = match self.inst.attributes.find_value(self.current_time) {
+        let prev_time = self.anim_time;
+        self.anim_time = (self.anim_time + ctxa.time_step).clamp(0.0, self.inst.anim_main.duration);
+        self.keep_level = *self.inst.keep_levels.find_value(self.anim_time).unwrap_or(&LEVEL_IDLE);
+        self.poise_level = match self.inst.attributes.find_value(self.anim_time) {
             Some(v) => v.poise_level,
             None => 0,
         };
@@ -149,7 +150,7 @@ unsafe impl LogicActionAny for LogicActionGeneral {
         // let rotation = quat_from_dir_xz(direction);
 
         self.root_motion
-            .update(self.inst.anim_main.ratio_saturating(self.current_time))?;
+            .update(self.inst.anim_main.ratio_saturating(self.anim_time))?;
 
         let curr_dir = Vec2xz::from_angle(self.current_rotation);
         let mut ret = ActionUpdateReturn::new(curr_dir);
@@ -162,14 +163,14 @@ unsafe impl LogicActionAny for LogicActionGeneral {
 
         ret.clear_preinput = clear_preinput;
 
-        if loose_ge!(self.current_time, self.inst.anim_main.duration) {
+        if loose_ge!(self.anim_time, self.inst.anim_main.duration) {
             self.stop(ctx, ctxa)?;
 
-            if self.inst.keep_levels.end_time() > self.current_time {
+            if self.inst.keep_levels.end_time() > self.anim_time {
                 ret.derive_keeping = DeriveKeeping {
                     action_id: self.tmpl_id(),
                     keep_level: *self.inst.keep_levels.end_value().unwrap_or(&LEVEL_IDLE),
-                    end_time: ctx.time.time + (self.inst.keep_levels.end_time() - self.current_time),
+                    end_time: ctx.time.time + (self.inst.keep_levels.end_time() - self.anim_time),
                 }
             }
         }
@@ -179,7 +180,7 @@ unsafe impl LogicActionAny for LogicActionGeneral {
     fn save(&self) -> Box<dyn StateActionAny> {
         let mut state = Box::new(StateActionGeneral {
             _base: self._base.save(self.typ()),
-            current_time: self.current_time,
+            anim_time: self.anim_time,
             current_rotation: self.current_rotation,
             from_rotation: self.from_rotation,
             to_rotation: self.to_rotation,
@@ -187,7 +188,7 @@ unsafe impl LogicActionAny for LogicActionGeneral {
             root_motion: self.root_motion.save(),
         });
 
-        let ratio = self.inst.anim_main.ratio_saturating(self.current_time);
+        let ratio = self.inst.anim_main.ratio_saturating(self.anim_time);
         state
             .animations
             .push(StateActionAnimation::new_with_anim(&self.inst.anim_main, ratio, 1.0));
@@ -207,7 +208,7 @@ impl LogicActionGeneral {
         for movements in self
             .inst
             .input_movements
-            .find_values((prev_time, self.current_time).into())
+            .find_values((prev_time, self.anim_time).into())
         {
             match movements {
                 InstActionGeneralMovement::RootMotion(rm) => {
@@ -223,7 +224,7 @@ impl LogicActionGeneral {
                     }
                 }
                 InstActionGeneralMovement::Rotation(rot) => {
-                    self.rotation_time = TimeRange::new(self.current_time, self.current_time + rot.duration);
+                    self.rotation_time = TimeRange::new(self.anim_time, self.anim_time + rot.duration);
                     let chara_dir = ctxa.chara_phy.direction_xz();
                     self.from_rotation = chara_dir.to_angle();
 
@@ -264,12 +265,12 @@ impl LogicActionGeneral {
             return;
         }
 
-        if self.rotation_time.contains_lc(self.current_time) {
-            let t = (self.current_time - self.rotation_time.begin) / self.rotation_time.duration();
+        if self.rotation_time.contains_lc(self.anim_time) {
+            let t = (self.anim_time - self.rotation_time.begin) / self.rotation_time.duration();
             self.current_rotation = lerp_with(self.from_rotation, self.to_rotation, t, ease_in_out_quad);
         }
         else {
-            debug_assert!(self.current_time >= self.rotation_time.end);
+            debug_assert!(self.anim_time >= self.rotation_time.end);
             self.current_rotation = self.to_rotation;
             self.from_rotation = 0.0;
             self.to_rotation = 0.0;
@@ -292,7 +293,7 @@ mod tests {
     fn test_state_rkyv() {
         let mut raw_state = Box::new(StateActionGeneral {
             _base: StateActionBase::new(ActionType::General),
-            current_time: 4.0,
+            anim_time: 4.0,
             root_motion: StateRootMotion::default(),
             current_rotation: 0.0,
             from_rotation: 0.5,
@@ -305,16 +306,9 @@ mod tests {
         raw_state.first_frame = 15;
         raw_state.last_frame = 99;
         raw_state.keep_level = 1;
-        raw_state.poise_level = 2;
-        raw_state.animations.push(StateActionAnimation::new(
-            sb!("idle.ozz"),
-            1,
-            true,
-            false,
-            false,
-            0.5,
-            0.5,
-        ));
+        raw_state
+            .animations
+            .push(*StateActionAnimation::new(sb!("idle.ozz"), 1, 0.5, 0.5).set_weapon_control(true));
 
         let state = test_state_action_rkyv(raw_state, ActionType::General).unwrap();
         let state = state.cast::<StateActionGeneral>().unwrap();
@@ -325,13 +319,12 @@ mod tests {
         assert_eq!(state.first_frame, 15);
         assert_eq!(state.last_frame, 99);
         assert_eq!(state.keep_level, 1);
-        assert_eq!(state.poise_level, 2);
         assert_eq!(state.animations.len(), 1);
         assert_eq!(
             state.animations[0],
-            StateActionAnimation::new(sb!("idle.ozz"), 1, true, false, false, 0.5, 0.5)
+            *StateActionAnimation::new(sb!("idle.ozz"), 1, 0.5, 0.5).set_weapon_control(true)
         );
-        assert_eq!(state.current_time, 4.0);
+        assert_eq!(state.anim_time, 4.0);
         assert_eq!(state.root_motion, StateRootMotion::default());
         assert_eq!(state.current_rotation, 0.0);
         assert_eq!(state.from_rotation, 0.5);
@@ -344,7 +337,7 @@ mod tests {
             .inst_chara
             .find_action_by_id(id!("Action.Instance.Attack^1A"))
             .unwrap();
-        let logic_gen = LogicActionGeneral::new(&mut tenv.context_update(), inst_gen.clone()).unwrap();
+        let logic_gen = LogicActionGeneral::new(&mut tenv.context_update(), inst_gen.clone(), None).unwrap();
         (logic_gen, inst_gen)
     }
 
@@ -358,7 +351,7 @@ mod tests {
         assert_eq!(logic_gen.first_frame, 0);
         assert_eq!(logic_gen.last_frame, u32::MAX);
         assert_eq!(logic_gen.fade_in_weight, 0.0);
-        assert_eq!(logic_gen.current_time, 0.0);
+        assert_eq!(logic_gen.anim_time, 0.0);
     }
 
     #[test]
@@ -381,25 +374,24 @@ mod tests {
                 assert_eq!(ret.derive_keeping.keep_level, LEVEL_ATTACK);
                 assert_eq!(ret.derive_keeping.end_time, 4.5);
             }
-            assert_eq!(logic_gen.current_time, ft.time);
+            assert_eq!(logic_gen.anim_time, ft.time);
 
             let state = logic_gen.save();
-            let fade_in_weight = ratio_saturating(logic_gen.current_time, inst_gen.anim_main.fade_in);
+            let fade_in_weight = ratio_saturating(logic_gen.anim_time, inst_gen.anim_main.fade_in);
             assert_ulps_eq!(state.fade_in_weight, fade_in_weight);
-            if logic_gen.current_time < 2.5 {
+            if logic_gen.anim_time < 2.5 {
                 assert_eq!(state.keep_level, LEVEL_ACTION);
             }
             else {
                 assert_eq!(state.keep_level, LEVEL_ATTACK);
             }
-            assert_eq!(state.poise_level, 1);
 
             assert_eq!(state.animations.len(), 1);
             assert_eq!(state.animations[0].animation_id, 0);
             assert_eq!(state.animations[0].files, "Girl/Attack_Test.*");
             assert_eq!(
                 state.animations[0].ratio,
-                logic_gen.current_time / inst_gen.anim_main.duration
+                logic_gen.anim_time / inst_gen.anim_main.duration
             );
             assert_eq!(state.animations[0].weight, 1.0);
         }
@@ -416,7 +408,7 @@ mod tests {
                 status: LogicActionStatus::Running,
                 ..StateActionBase::new(ActionType::General)
             },
-            current_time: 1.23,
+            anim_time: 1.23,
             from_rotation: 0.1,
             to_rotation: 0.2,
             current_rotation: 0.15,
@@ -426,7 +418,7 @@ mod tests {
 
         logic_gen.restore(&state).unwrap();
 
-        assert_eq!(logic_gen.current_time, 1.23);
+        assert_eq!(logic_gen.anim_time, 1.23);
         assert_eq!(logic_gen.from_rotation, 0.1);
         assert_eq!(logic_gen.to_rotation, 0.2);
         assert_eq!(logic_gen.current_rotation, 0.15);

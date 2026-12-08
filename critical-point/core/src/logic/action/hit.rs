@@ -1,7 +1,4 @@
-use critical_point_macros::{csharp_enum, csharp_out};
-use std::fmt::Debug;
-use std::rc::Rc;
-
+use crate::animation::JointWeightsTable;
 use crate::instance::InstActionHit;
 use crate::logic::action::base::{
     ActionStartArgs, ActionStartReturn, ActionUpdateReturn, ContextAction, LogicActionAny, LogicActionBase,
@@ -12,6 +9,9 @@ use crate::logic::game::ContextUpdateEx;
 use crate::utils::{
     ActionType, Castable, XResult, extend, loose_ge, quat_from_default_toward_rot_y, ratio_warpping, xresf,
 };
+use critical_point_macros::{csharp_enum, csharp_out};
+use std::fmt::Debug;
+use std::rc::Rc;
 
 #[csharp_enum]
 #[repr(u8)]
@@ -45,7 +45,7 @@ pub struct StateActionHit {
     pub be_hit_index1: u32,
     pub be_hit_ratio: f32,
     pub be_hit_angle_diff: f32,
-    pub current_time: f32,
+    pub anim_time: f32,
     pub current_rotation: f32,
     pub root_motion: StateMultiRootMotion,
 }
@@ -63,7 +63,7 @@ pub(crate) struct LogicActionHit {
     be_hit_index1: u32,
     be_hit_ratio: f32,
     be_hit_angle_diff: f32,
-    current_time: f32,
+    anim_time: f32,
     current_rotation: f32,
     root_motion: LogicMultiRootMotion,
 }
@@ -71,7 +71,11 @@ pub(crate) struct LogicActionHit {
 extend!(LogicActionHit, LogicActionBase);
 
 impl LogicActionHit {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionHit>) -> XResult<LogicActionHit> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionHit>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionHit> {
         let root_motion =
             LogicMultiRootMotion::new_with_capacity(ctx, inst_act.animations(), inst_act.animations_count())?;
 
@@ -87,7 +91,7 @@ impl LogicActionHit {
             be_hit_index1: u32::MAX,
             be_hit_ratio: 1.0,
             be_hit_angle_diff: 0.0,
-            current_time: 0.0,
+            anim_time: 0.0,
             current_rotation: 0.0,
             root_motion,
         })
@@ -112,7 +116,7 @@ unsafe impl LogicActionAny for LogicActionHit {
         self.be_hit_index1 = state.be_hit_index1;
         self.be_hit_ratio = state.be_hit_ratio;
         self.be_hit_angle_diff = state.be_hit_angle_diff;
-        self.current_time = state.current_time;
+        self.anim_time = state.anim_time;
         self.current_rotation = state.current_rotation;
         self.root_motion.restore(&state.root_motion);
         Ok(())
@@ -159,7 +163,7 @@ unsafe impl LogicActionAny for LogicActionHit {
         // }
 
         self.mode = ActionHitMode::BeHit;
-        self.current_time = 0.0;
+        self.anim_time = 0.0;
         self.current_rotation = ctxa.chara_phy.direction_xz().to_angle();
 
         let be_hit = &inst.be_hits[self.be_hit_index0 as usize];
@@ -169,7 +173,7 @@ unsafe impl LogicActionAny for LogicActionHit {
 
     fn update(&mut self, ctx: &mut ContextUpdateEx, ctxa: &mut ContextAction) -> XResult<ActionUpdateReturn> {
         self._base.update(ctx, ctxa)?;
-        self.current_time += ctxa.time_step;
+        self.anim_time += ctxa.time_step;
 
         let mut ret = ActionUpdateReturn::new(ctxa.chara_phy.direction_xz());
         let mut stop = false;
@@ -178,8 +182,7 @@ unsafe impl LogicActionAny for LogicActionHit {
             ActionHitMode::BeHit => {
                 let be_hit = &self.inst.be_hits[self.be_hit_index0 as usize];
 
-                self.root_motion
-                    .update(be_hit.anim.ratio_saturating(self.current_time))?;
+                self.root_motion.update(be_hit.anim.ratio_saturating(self.anim_time))?;
 
                 let vel = self.root_motion.position_delta() * ctxa.frac_1_time_step;
                 let rot = quat_from_default_toward_rot_y(self.current_rotation + self.be_hit_angle_diff);
@@ -190,7 +193,7 @@ unsafe impl LogicActionAny for LogicActionHit {
                 // let vel_xz = Vec2xz::from(vel).rotate(self.be_hit_angle_diff);
                 // ret.set_velocity_2d(vel_xz);
 
-                if loose_ge!(self.current_time, be_hit.anim.duration) {
+                if loose_ge!(self.anim_time, be_hit.anim.duration) {
                     // if self.inst.anim_down.is_some() {
                     //     self.mode = ActionHitMode::Down;
                     // }
@@ -204,7 +207,7 @@ unsafe impl LogicActionAny for LogicActionHit {
                 }
             }
             ActionHitMode::Down => {
-                if loose_ge!(self.current_time, self.inst.max_down_time) {
+                if loose_ge!(self.anim_time, self.inst.max_down_time) {
                     if self.inst.anim_recovery.is_some() {
                         self.mode = ActionHitMode::Recovery;
                     }
@@ -215,7 +218,7 @@ unsafe impl LogicActionAny for LogicActionHit {
             }
             ActionHitMode::Recovery => {
                 if let Some(anim_recovery) = &self.inst.anim_recovery {
-                    if loose_ge!(self.current_time, anim_recovery.duration) {
+                    if loose_ge!(self.anim_time, anim_recovery.duration) {
                         stop = true;
                     }
                 }
@@ -252,7 +255,7 @@ unsafe impl LogicActionAny for LogicActionHit {
             be_hit_index1: self.be_hit_index1,
             be_hit_ratio: self.be_hit_ratio,
             be_hit_angle_diff: self.be_hit_angle_diff,
-            current_time: self.current_time,
+            anim_time: self.anim_time,
             current_rotation: self.current_rotation,
             root_motion: self.root_motion.save(),
         });
@@ -260,7 +263,7 @@ unsafe impl LogicActionAny for LogicActionHit {
         match self.mode {
             ActionHitMode::BeHit => {
                 let be_hit0 = &self.inst.be_hits[self.be_hit_index0 as usize];
-                let ratio = ratio_warpping(self.current_time, be_hit0.anim.duration);
+                let ratio = ratio_warpping(self.anim_time, be_hit0.anim.duration);
                 state.animations.push(StateActionAnimation::new_with_anim(
                     &be_hit0.anim,
                     ratio,
@@ -277,7 +280,7 @@ unsafe impl LogicActionAny for LogicActionHit {
             }
             ActionHitMode::Down => {
                 if let Some(anim) = &self.inst.anim_down {
-                    let ratio = ratio_warpping(self.current_time, anim.duration);
+                    let ratio = ratio_warpping(self.anim_time, anim.duration);
                     state
                         .animations
                         .push(StateActionAnimation::new_with_anim(anim, ratio, 1.0));
@@ -285,7 +288,7 @@ unsafe impl LogicActionAny for LogicActionHit {
             }
             ActionHitMode::Recovery => {
                 if let Some(anim) = &self.inst.anim_recovery {
-                    let ratio = ratio_warpping(self.current_time, anim.duration);
+                    let ratio = ratio_warpping(self.anim_time, anim.duration);
                     state
                         .animations
                         .push(StateActionAnimation::new_with_anim(anim, ratio, 1.0));

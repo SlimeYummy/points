@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use critical_point_macros::{csharp_enum, csharp_out};
 use std::fmt::Debug;
 use std::rc::Rc;
@@ -65,7 +66,11 @@ pub(crate) struct LogicActionIdle {
 extend!(LogicActionIdle, LogicActionBase);
 
 impl LogicActionIdle {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionIdle>) -> XResult<LogicActionIdle> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionIdle>,
+        _jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionIdle> {
         Ok(LogicActionIdle {
             _base: LogicActionBase {
                 keep_level: inst_act.keep_level,
@@ -296,16 +301,9 @@ mod tests {
         raw_state.first_frame = 15;
         raw_state.last_frame = 99;
         raw_state.keep_level = 1;
-        raw_state.poise_level = 2;
-        raw_state.animations.push(StateActionAnimation::new(
-            sb!("idle.ozz"),
-            1,
-            true,
-            false,
-            false,
-            0.5,
-            0.5,
-        ));
+        raw_state
+            .animations
+            .push(*StateActionAnimation::new(sb!("idle.ozz"), 1, 0.5, 0.5).set_weapon_control(true));
 
         let state = test_state_action_rkyv(raw_state, ActionType::Idle).unwrap();
         let state = state.cast::<StateActionIdle>().unwrap();
@@ -316,11 +314,10 @@ mod tests {
         assert_eq!(state.first_frame, 15);
         assert_eq!(state.last_frame, 99);
         assert_eq!(state.keep_level, 1);
-        assert_eq!(state.poise_level, 2);
         assert_eq!(state.animations.len(), 1);
         assert_eq!(
             state.animations[0],
-            StateActionAnimation::new(sb!("idle.ozz"), 1, true, false, false, 0.5, 0.5)
+            *StateActionAnimation::new(sb!("idle.ozz"), 1, 0.5, 0.5).set_weapon_control(true)
         );
         assert_eq!(state.mode, ActionIdleMode::IdleToReady);
         assert_eq!(state.idle_time, 10.0);
@@ -334,7 +331,7 @@ mod tests {
             .inst_chara
             .find_action_by_id(id!("Action.Instance.Idle^1A"))
             .unwrap();
-        let logic_act = LogicActionIdle::new(&mut tenv.context_update(), inst_act.clone()).unwrap();
+        let logic_act = LogicActionIdle::new(&mut tenv.context_update(), inst_act.clone(), None).unwrap();
         (logic_act, inst_act)
     }
 
