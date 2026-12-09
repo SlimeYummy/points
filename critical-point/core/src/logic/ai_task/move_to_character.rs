@@ -194,16 +194,17 @@ impl LogicAiTaskMoveToCharacter {
         let mut ret = AiTaskReturn::default();
         ret.next_action = Some(self.inst_move.clone());
 
-        let Some(tgt_chara_pos) = ctxt.chara_ctrl.ai_thinking().target_chara_pos()
-        else {
+        if ctxt.ai_thinking.target_chara.is_invalid() {
             // No target.
             self.init_mode(AiTaskMoveToCharacterMode::Stop);
             ret.ai_move_dst_pos = ctxt.chara_phy.position();
             ret.ai_move_dir = Vec2xz::ZERO;
             return Ok(ret);
-        };
+        }
+        let tgt_pos = ctxt.ai_thinking.target_chara_pos;
+        let tgt_distance_radius = ctxt.ai_thinking.target_chara_distance_radius;
 
-        let rel = self.calc_relative(&ctxt.chara_phy, tgt_chara_pos);
+        let rel = self.calc_relative(&ctxt.chara_phy, tgt_pos, tgt_distance_radius);
         if rel == Ordering::Equal {
             // Already in range, enter stop mode directly.
             self.init_mode(AiTaskMoveToCharacterMode::Stop);
@@ -213,10 +214,10 @@ impl LogicAiTaskMoveToCharacter {
         }
 
         let dst_pos = if rel == Ordering::Greater {
-            tgt_chara_pos
+            tgt_pos
         }
         else {
-            self.calc_target_pos_move_away(&ctxt.chara_phy, tgt_chara_pos)
+            self.calc_target_pos_move_away(&ctxt.chara_phy, tgt_pos, tgt_distance_radius)
         };
 
         let src_pos = ctxt.chara_phy.position();
@@ -242,13 +243,14 @@ impl LogicAiTaskMoveToCharacter {
             return Ok(None);
         }
 
-        let Some(tgt_chara_pos) = ctxt.chara_ctrl.ai_thinking().target_chara_pos()
-        else {
+        if ctxt.ai_thinking.target_chara.is_invalid() {
             // No target.
             return Ok(None);
-        };
+        }
+        let tgt_pos = ctxt.ai_thinking.target_chara_pos;
+        let tgt_distance_radius = ctxt.ai_thinking.target_chara_distance_radius;
 
-        let rel = self.calc_relative(&ctxt.chara_phy, tgt_chara_pos);
+        let rel = self.calc_relative(&ctxt.chara_phy, tgt_pos, tgt_distance_radius);
         if rel == Ordering::Equal {
             // Already in range, enter stop mode directly.
             return Ok(None);
@@ -259,10 +261,10 @@ impl LogicAiTaskMoveToCharacter {
             self.path_refresh_timer = 0.0;
 
             let dst_pos = if rel == Ordering::Greater {
-                tgt_chara_pos
+                tgt_pos
             }
             else {
-                self.calc_target_pos_move_away(&ctxt.chara_phy, tgt_chara_pos)
+                self.calc_target_pos_move_away(&ctxt.chara_phy, tgt_pos, tgt_distance_radius)
             };
 
             let src_pos = ctxt.chara_phy.position();
@@ -346,14 +348,13 @@ impl LogicAiTaskMoveToCharacter {
     }
 
     #[inline]
-    fn calc_relative(&self, chara_phy: &LogicCharaPhysics, tgt_chara_pos: Vec3A) -> Ordering {
-        let dir = tgt_chara_pos - chara_phy.position();
-        let dist_sq = dir.length_squared();
+    fn calc_relative(&self, chara_phy: &LogicCharaPhysics, tgt_pos: Vec3A, tgt_distance_radius: f32) -> Ordering {
+        let dist_xz = chara_phy.distance_to_pos_xz(Vec2xz::from_vec3a(tgt_pos), tgt_distance_radius);
 
-        if dist_sq > square(self.inst.expected_distance.max) {
+        if dist_xz > self.inst.expected_distance.max {
             Ordering::Greater // Move closer to target.
         }
-        else if dist_sq < square(self.inst.expected_distance.min) {
+        else if dist_xz < self.inst.expected_distance.min {
             Ordering::Less // Move away from target.
         }
         else {
@@ -361,10 +362,15 @@ impl LogicAiTaskMoveToCharacter {
         }
     }
 
-    fn calc_target_pos_move_away(&self, chara_phy: &LogicCharaPhysics, tgt_chara_pos: Vec3A) -> Vec3A {
+    fn calc_target_pos_move_away(
+        &self,
+        chara_phy: &LogicCharaPhysics,
+        tgt_pos: Vec3A,
+        tgt_distance_radius: f32,
+    ) -> Vec3A {
         // TODO: consider y-axis?
-        let dir_xz = Vec2xz::from_vec3a(tgt_chara_pos - chara_phy.position());
-        let dist_xz = dir_xz.length();
+        let dir_xz = Vec2xz::from_vec3a(tgt_pos - chara_phy.position());
+        let dist_xz = chara_phy.distance_to_pos_xz(Vec2xz::from_vec3a(tgt_pos), tgt_distance_radius);
 
         let norm_dir_xz = if likely(dist_xz > 1e-3) {
             dir_xz.normalize()
