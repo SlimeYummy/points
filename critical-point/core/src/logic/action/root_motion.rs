@@ -50,6 +50,9 @@ pub(crate) struct LogicRootMotion {
 #[allow(dead_code)]
 impl LogicRootMotion {
     pub fn new(ctx: &mut ContextUpdateEx, inst_anim: &InstAnimation, start_ratio: f32) -> XResult<LogicRootMotion> {
+        if !inst_anim.root_motion {
+            return xresf!(LogicException; "no root_motion, anim={}", inst_anim.files);
+        }
         let root_motion = ctx.asset.load_root_motion(inst_anim.files)?;
         let mut zelf = LogicRootMotion {
             root_motion,
@@ -179,7 +182,7 @@ impl Default for StateMultiRootMotion {
 
 #[derive(Debug)]
 pub(crate) struct LogicMultiRootMotion {
-    root_motions: Vec<Rc<RootMotion>>,
+    root_motions: Vec<Option<Rc<RootMotion>>>,
     state: StateMultiRootMotion,
 }
 
@@ -201,7 +204,12 @@ impl LogicMultiRootMotion {
     ) -> XResult<LogicMultiRootMotion> {
         let mut root_motions = Vec::with_capacity(capacity);
         for (idx, inst_anim) in inst_anims.enumerate() {
-            root_motions.push(ctx.asset.load_root_motion(inst_anim.files)?);
+            if inst_anim.root_motion {
+                root_motions.push(Some(ctx.asset.load_root_motion(inst_anim.files)?));
+            }
+            else {
+                root_motions.push(None);
+            }
             debug_assert_eq!(idx, inst_anim.local_id as usize);
         }
 
@@ -224,7 +232,7 @@ impl LogicMultiRootMotion {
         self.state.local_id = local_id;
 
         if start_ratio != 0.0 {
-            if let Some(root_motion) = self.root_motions.get(self.state.local_id as usize) {
+            if let Some(Some(root_motion)) = self.root_motions.get(self.state.local_id as usize) {
                 if root_motion.has_position(self.state.pos_track) {
                     self.state.current_pos = run_position_job(root_motion, self.state.pos_track, start_ratio)?;
                     self.state.previous_pos = self.state.current_pos;
@@ -248,14 +256,14 @@ impl LogicMultiRootMotion {
     }
 
     pub fn set_position_track(&mut self, pos_track: RootTrackName) -> XResult<()> {
-        if let Some(root_motion) = self.root_motions.get(self.state.local_id as usize) {
+        if let Some(Some(root_motion)) = self.root_motions.get(self.state.local_id as usize) {
             if !root_motion.has_position(pos_track) {
                 return xresf!(NotFound; "pos_track={:?}", pos_track);
             }
 
             if pos_track != self.state.pos_track {
                 self.state.pos_track = pos_track;
-                self.state.current_pos = run_position_job(&root_motion, self.state.pos_track, self.state.ratio)?;
+                self.state.current_pos = run_position_job(root_motion, self.state.pos_track, self.state.ratio)?;
                 self.state.pos_delta = self.state.current_pos - self.state.previous_pos;
             }
         }
@@ -263,10 +271,10 @@ impl LogicMultiRootMotion {
     }
 
     pub fn update(&mut self, ratio: f32) -> XResult<()> {
-        if let Some(track) = self.root_motions.get(self.state.local_id as usize) {
-            if track.has_position(self.state.pos_track) {
+        if let Some(Some(root_motion)) = self.root_motions.get(self.state.local_id as usize) {
+            if root_motion.has_position(self.state.pos_track) {
                 let old_pos = self.state.current_pos;
-                self.state.current_pos = run_position_job(track, self.state.pos_track, ratio)?;
+                self.state.current_pos = run_position_job(root_motion, self.state.pos_track, ratio)?;
                 self.state.pos_delta = self.state.current_pos - old_pos;
             }
 
@@ -282,8 +290,8 @@ impl LogicMultiRootMotion {
     }
 
     #[inline]
-    pub fn track(&self, local_id: u16) -> &RootMotion {
-        &self.root_motions[local_id as usize]
+    pub fn track(&self, local_id: u16) -> Option<&RootMotion> {
+        self.root_motions[local_id as usize].as_deref()
     }
 
     #[inline]

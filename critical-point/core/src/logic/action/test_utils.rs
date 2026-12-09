@@ -72,7 +72,7 @@ impl TestEnv {
         )?;
 
         let inst_empty = Rc::new(InstActionEmpty::new());
-        let logic_empty = LogicActionEmpty::new(&mut ctx, inst_empty.clone());
+        let logic_empty = LogicActionEmpty::new(&mut ctx, inst_empty.clone(), None);
 
         ctx.systems
             .input
