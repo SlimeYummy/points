@@ -98,7 +98,7 @@ unsafe impl LogicAiTaskAny for LogicAiTaskKeepDistance {
 
         let mut ret = AiTaskReturn::default();
         ret.next_action = Some(self.inst_dodge.clone());
-        ret.ai_move_dir = dir;
+        ret.ai_move_dir = self.dodge_dir;
         ret.ai_move_dst_pos = chara_pos + offset;
         Ok(ret)
     }
@@ -138,19 +138,19 @@ impl LogicAiTaskKeepDistance {
         let expected_dist = self.inst.expected_distance;
         let dodge_range = self.inst_dodge.move_distance;
 
-        let tgt_pos = match ctxt.ai_thinking.target_chara_pos() {
-            Some(pos) => Vec2xz::from_vec3a(pos),
-            None => {
-                // No target, move backward.
-                let dir = -ctxt.chara_phy.direction_xz();
-                return Ok((dir, self.inst_dodge.move_distance.min));
-            }
-        };
+        if ctxt.ai_thinking.target_chara.is_invalid() {
+            // No target, move backward.
+            let dir = -ctxt.chara_phy.direction_xz();
+            return Ok((dir, self.inst_dodge.move_distance.min));
+        }
+        let tgt_pos = Vec2xz::from_vec3a(ctxt.ai_thinking.target_chara_pos);
+        let tgt_distance_radius = ctxt.ai_thinking.target_chara_distance_radius;
 
-        let chara_pos = ctxt.chara_phy.position_xz();
-        let current_dist = (tgt_pos - chara_pos).length();
+        // let chara_pos = ctxt.chara_phy.position_xz();
+        let current_dist = ctxt.chara_phy.distance_to_pos_xz(tgt_pos, tgt_distance_radius);
         let dist_diff = (current_dist - expected_dist).abs();
 
+        // Abnormal case, current_dist is very close to expected_dist.
         if unlikely(dist_diff < 1e-4) {
             return match current_dist <= expected_dist {
                 true => Ok((-ctxt.chara_phy.direction_xz(), dodge_range.min)),
@@ -158,28 +158,71 @@ impl LogicAiTaskKeepDistance {
             };
         }
 
+        log::debug!(
+            "LogicAiTaskKeepDistance::calc_move_dir() chara_id={}, chara_pos={:?}, chara_dist_radius={}, tgt_pos={:?}, tgt_dist_radius={}, expected_dist={} current_dist={}, dist_diff={}",
+            ctxt.chara_id(),
+            ctxt.chara_phy.position,
+            ctxt.chara_phy.distance_radius,
+            ctxt.ai_thinking.target_chara_pos,
+            ctxt.ai_thinking.target_chara_distance_radius,
+            expected_dist,
+            current_dist,
+            dist_diff
+        );
+
         // Too close: move away directly.
         if current_dist <= expected_dist && dist_diff >= dodge_range.min {
-            let dir = chara_pos - tgt_pos;
-            // println!("Too close: dir={:?}, dist_diff={}", dir, dist_diff);
-            Ok((dir.normalize(), dist_diff.min(dodge_range.max)))
+            let dir = ctxt.chara_phy.position_xz() - tgt_pos;
+            let dist = dist_diff.min(dodge_range.max);
+            log::debug!(
+                "LogicAiTaskKeepDistance::calc_move_dir() too close, chara_id={}, dir={:?}, dist={}",
+                ctxt.chara_id(),
+                dir,
+                dist
+            );
+            Ok((dir.normalize(), dist))
         }
         // Too far: move toward directly.
         else if current_dist >= expected_dist && dist_diff >= dodge_range.min {
-            let dir = tgt_pos - chara_pos;
-            // println!("Too far: dir={:?}, dist_diff={}", dir, dist_diff);
-            Ok((dir.normalize(), dist_diff.min(dodge_range.max)))
+            let dir = tgt_pos - ctxt.chara_phy.position_xz();
+            let dist = dist_diff.min(dodge_range.max);
+            log::debug!(
+                "LogicAiTaskKeepDistance::calc_move_dir() too far, chara_id={}, dir={:?}, dist={}",
+                ctxt.chara_id(),
+                dir,
+                dist
+            );
+            Ok((dir.normalize(), dist))
         }
         // dist_diff < dodge_range.min
         else {
-            let (p1, p2) = match circle_circle_intersection(chara_pos, dodge_range.min, tgt_pos, expected_dist) {
+            let chara_pos = ctxt.chara_phy.position_xz();
+            let chara_radius = dodge_range.min + ctxt.chara_phy.distance_radius;
+            let tgt_radius = expected_dist + tgt_distance_radius;
+            // log::debug!(
+            //     "LogicAiTaskKeepDistance::calc_move_dir() chara_id={}, chara_radius={}, tgt_radius={}",
+            //     ctxt.chara_id(),
+            //     chara_radius,
+            //     tgt_radius
+            // );
+            let (p1, p2) = match circle_circle_intersection(chara_pos, chara_radius, tgt_pos, tgt_radius) {
                 // When expected_dist > dodge_range.min (the typical case), the constraints
                 // expected_dist - dodge_range.min < current_dist < expected_dist + dodge_range.min
                 // guarantee that circle_circle_intersection always returns Some here.
-                Some((p1, p2)) => (p1, p2),
+                Some((p1, p2)) => {
+                    log::debug!(
+                        "LogicAiTaskKeepDistance::calc_move_dir() circle intersection, chara_id={}",
+                        ctxt.chara_id()
+                    );
+                    (p1, p2)
+                }
                 // Only reachable when expected_dist <= dodge_range.min (unusual config).
                 // Use Pythagorean Theorem here.
                 None => {
+                    log::debug!(
+                        "LogicAiTaskKeepDistance::calc_move_dir() circle no intersection, chara_id={}",
+                        ctxt.chara_id()
+                    );
                     let hypotenuse = dodge_range.min * dodge_range.min;
                     let leg_a = (tgt_pos - chara_pos).length_squared();
                     let leg_b = (hypotenuse - leg_a).sqrt();
@@ -191,11 +234,14 @@ impl LogicAiTaskKeepDistance {
             };
             let p = if ctx.rand.rand_f32() < 0.5 { p1 } else { p2 };
             let dir = (p - chara_pos).normalize();
-            // println!(
-            //     "Circle intersection: dir={:?}, dist_diff={} p1={:?}, p2={:?}",
-            //     dir, dist_diff, p1, p2
-            // );
-            // println!("len = {}", (p1 - chara_pos).length());
+            log::debug!(
+                "LogicAiTaskKeepDistance::calc_move_dir() middle, chara_id={}, p1={:?}, p2={:?}, dir={:?}, dist={}",
+                ctxt.chara_id(),
+                p1,
+                p2,
+                dir,
+                dodge_range.min
+            );
             Ok((dir, dodge_range.min))
         }
     }
