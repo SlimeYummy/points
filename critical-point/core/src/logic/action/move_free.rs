@@ -1,3 +1,4 @@
+use crate::animation::JointWeightsTable;
 use critical_point_macros::{csharp_enum, csharp_out};
 use glam::Vec3Swizzles;
 use glam_ext::Vec2xz;
@@ -7,19 +8,18 @@ use std::fmt::Debug;
 use std::rc::Rc;
 use std::u16;
 
-use crate::animation::RootTrackName;
-use crate::consts::{CFG_SPF, MAX_ACTION_ANIMATION};
+use crate::consts::{CFG_SPF, EMPTY_JOINT_WEIGHT_INDEX, MAX_ACTION_ANIMATIONS};
 use crate::input::{RefInputEventQueue, WorldMoveState};
-use crate::instance::{InstActionMoveFree, InstAnimation};
+use crate::instance::{InstActionMoveFree, InstActionMoveFreeStop};
 use crate::logic::action::base::{
     ActionStartArgs, ActionStartReturn, ActionUpdateReturn, ContextAction, LogicActionAny, LogicActionBase,
-    StateActionAnimation, StateActionAny, StateActionBase, impl_state_action,
+    LogicActionStatus, StateActionAnimation, StateActionAny, StateActionBase, impl_state_action,
 };
 use crate::logic::action::root_motion::{LogicMultiRootMotion, StateMultiRootMotion};
 use crate::logic::game::ContextUpdateEx;
 use crate::utils::{
-    ActionType, Castable, XResult, calc_fade_in, extend, ifelse, lerp, loose_ge, loose_le, ok_or, ratio_warpping,
-    s2ff_round, strict_gt, xres, xresf,
+    ActionType, ArrayVec, Castable, XResult, calc_fade_in, calc_fade_inout, calc_fade_out, extend, lerp, loose_ge,
+    loose_le, s2ff_round, strict_gt, update_fade_in, xres, xresf,
 };
 
 #[csharp_enum]
@@ -41,7 +41,8 @@ pub enum ActionMoveFreeMode {
     Start,
     Move,
     Turn,
-    Stop,
+    Stop1,
+    Stop2,
 }
 
 #[repr(C)]
@@ -57,12 +58,11 @@ pub struct StateActionMoveFree {
     pub turn_anim_idx: u16,
     pub stop_anim_idx: u16,
 
-    pub current_time: f32,
-    pub anim_offset_time: f32,
-    pub local_fade_in_weight: f32,
-
+    pub anim_time: f32,
     pub start_turn_angle_step: Vec2xz,
     pub smooth_move_start_speed: f32,
+    pub stop_prev_mode: ActionMoveFreeMode,
+    pub stop_prev_anim_time: f32,
     pub root_motion: StateMultiRootMotion,
 }
 
@@ -83,6 +83,8 @@ pub(crate) struct LogicActionMoveFree {
     player_inputs: Option<RefInputEventQueue>,
     turn_angle_step: Vec2xz,
     turn_cos_step: f32,
+    joint_weight_no_arm: u8,
+    joint_weight_arm: u8,
 
     mode: ActionMoveFreeMode,
     smooth_move_switch: bool,
@@ -90,20 +92,22 @@ pub(crate) struct LogicActionMoveFree {
     turn_anim_idx: u16,
     stop_anim_idx: u16,
 
-    current_time: f32,
-    anim_offset_time: f32,
-    local_fade_in_weight: f32,
-
+    anim_time: f32,
     start_turn_angle_step: Vec2xz,
     smooth_move_start_speed: f32,
+    stop_prev_mode: ActionMoveFreeMode,
+    stop_prev_anim_time: f32,
     root_motion: LogicMultiRootMotion,
-    prev_anim_queue: Vec<StateActionAnimation>,
 }
 
 extend!(LogicActionMoveFree, LogicActionBase);
 
 impl LogicActionMoveFree {
-    pub fn new(ctx: &mut ContextUpdateEx, inst_act: Rc<InstActionMoveFree>) -> XResult<LogicActionMoveFree> {
+    pub fn new(
+        ctx: &mut ContextUpdateEx,
+        inst_act: Rc<InstActionMoveFree>,
+        jwt: Option<Rc<JointWeightsTable>>,
+    ) -> XResult<LogicActionMoveFree> {
         let root_motion =
             LogicMultiRootMotion::new_with_capacity(ctx, inst_act.animations(), inst_act.animations_count())?;
 
@@ -121,20 +125,27 @@ impl LogicActionMoveFree {
             turn_angle_step,
             turn_cos_step,
 
+            joint_weight_no_arm: match jwt.as_ref() {
+                Some(jwt) => jwt.get_index("NoArm"),
+                None => EMPTY_JOINT_WEIGHT_INDEX,
+            },
+            joint_weight_arm: match jwt.as_ref() {
+                Some(jwt) => jwt.get_index("Arm"),
+                None => EMPTY_JOINT_WEIGHT_INDEX,
+            },
+
             mode: ActionMoveFreeMode::Move,
             smooth_move_switch: false,
             start_anim_idx: u16::MAX,
             turn_anim_idx: u16::MAX,
             stop_anim_idx: u16::MAX,
 
-            current_time: 0.0,
-            anim_offset_time: 0.0,
-            local_fade_in_weight: 1.0,
-
+            anim_time: 0.0,
             start_turn_angle_step: Vec2xz::ZERO,
             smooth_move_start_speed: 0.0,
+            stop_prev_mode: ActionMoveFreeMode::Move,
+            stop_prev_anim_time: 0.0,
             root_motion,
-            prev_anim_queue: Vec::new(),
         })
     }
 }
@@ -158,24 +169,17 @@ unsafe impl LogicActionAny for LogicActionMoveFree {
         self.turn_anim_idx = state.turn_anim_idx;
         self.stop_anim_idx = state.stop_anim_idx;
 
-        self.current_time = state.current_time;
-        self.anim_offset_time = state.anim_offset_time;
-        self.local_fade_in_weight = state.local_fade_in_weight;
-
+        self.anim_time = state.anim_time;
         self.start_turn_angle_step = state.start_turn_angle_step;
         self.smooth_move_start_speed = state.smooth_move_start_speed;
+        self.stop_prev_mode = state.stop_prev_mode;
+        self.stop_prev_anim_time = state.stop_prev_anim_time;
         self.root_motion.restore(&state.root_motion);
-
-        self.prev_anim_queue.clear();
-        let prev_len = state.animations.len().saturating_sub(1);
-        for anim in state.animations.iter().take(prev_len) {
-            self.prev_anim_queue.push(anim.clone());
-        }
         Ok(())
     }
 
     fn save(&self) -> Box<dyn StateActionAny> {
-        let mut state = Box::new(StateActionMoveFree {
+        let mut state = StateActionMoveFree {
             _base: self._base.save(self.typ()),
             mode: self.mode,
             smooth_move_switch: self.smooth_move_switch,
@@ -183,19 +187,15 @@ unsafe impl LogicActionAny for LogicActionMoveFree {
             turn_anim_idx: self.turn_anim_idx,
             stop_anim_idx: self.stop_anim_idx,
 
-            current_time: self.current_time,
-            anim_offset_time: self.anim_offset_time,
-            local_fade_in_weight: self.local_fade_in_weight,
-
+            anim_time: self.anim_time,
             start_turn_angle_step: self.start_turn_angle_step,
             smooth_move_start_speed: self.smooth_move_start_speed,
+            stop_prev_mode: self.stop_prev_mode,
+            stop_prev_anim_time: self.stop_prev_anim_time,
             root_motion: self.root_motion.save(),
-        });
-
-        debug_assert!(self.prev_anim_queue.len() + 1 <= MAX_ACTION_ANIMATION);
-        state.animations.extend(self.prev_anim_queue.iter().cloned());
-        state.animations.push(self.save_current_animation());
-        state
+        };
+        self.collect_animation(&mut state.animations);
+        Box::new(state)
     }
 
     fn start(
@@ -245,20 +245,16 @@ unsafe impl LogicActionAny for LogicActionMoveFree {
             ActionMoveFreeMode::Start => self.update_start(ctxa, world_move)?,
             ActionMoveFreeMode::Move => self.update_move(ctxa, world_move)?,
             ActionMoveFreeMode::Turn => self.update_turn(ctxa)?,
-            ActionMoveFreeMode::Stop => self.update_stop(ctxa)?,
+            ActionMoveFreeMode::Stop1 => self.update_stop1(ctxa)?,
+            ActionMoveFreeMode::Stop2 => self.update_stop2(ctxa)?,
         };
 
         if let Operation::Enter(enter) = res.operation {
-            // Save previous animation
-            self.prev_anim_queue.push(self.save_current_animation());
-            while self.prev_anim_queue.len() >= MAX_ACTION_ANIMATION {
-                self.prev_anim_queue.remove(0);
-            }
-
             match enter.new_mode {
                 ActionMoveFreeMode::Move => self.prepare_move(ctxa, &enter)?,
                 ActionMoveFreeMode::Turn => self.prepare_turn(ctxa, &enter)?,
-                ActionMoveFreeMode::Stop => self.prepare_stop(ctxa, &enter)?,
+                ActionMoveFreeMode::Stop1 => self.prepare_stop1(ctxa, &enter)?,
+                ActionMoveFreeMode::Stop2 => self.prepare_stop2(ctxa, &enter)?,
                 ActionMoveFreeMode::Start => {
                     return xres!(Unexpected; "unreachable start")?;
                 }
@@ -266,11 +262,6 @@ unsafe impl LogicActionAny for LogicActionMoveFree {
         }
         else if matches!(res.operation, Operation::Exit) {
             self.stop(ctx, ctxa)?;
-        }
-
-        // Clear saved animation, if fade in is complete
-        if self.local_fade_in_weight >= 1.0 {
-            self.prev_anim_queue.clear();
         }
 
         let mut ret = ActionUpdateReturn::new(res.new_direction);
@@ -326,20 +317,7 @@ impl UpdateRes {
 
     #[inline]
     fn enter(&mut self, new_mode: ActionMoveFreeMode, anim_idx: u16) {
-        self.operation = Operation::Enter(OptEnter {
-            new_mode,
-            anim_idx,
-            anim_offset_time: 0.0,
-        });
-    }
-
-    #[inline]
-    fn enter2(&mut self, new_mode: ActionMoveFreeMode, anim_idx: u16, anim_offset_time: f32) {
-        self.operation = Operation::Enter(OptEnter {
-            new_mode,
-            anim_idx,
-            anim_offset_time,
-        });
+        self.operation = Operation::Enter(OptEnter { new_mode, anim_idx });
     }
 
     #[inline]
@@ -360,7 +338,6 @@ enum Operation {
 struct OptEnter {
     new_mode: ActionMoveFreeMode,
     anim_idx: u16,
-    anim_offset_time: f32,
 }
 
 impl LogicActionMoveFree {
@@ -370,13 +347,12 @@ impl LogicActionMoveFree {
         match mode {
             ActionMoveFreeMode::Start => self.start_anim_idx = anim_idx,
             ActionMoveFreeMode::Turn => self.turn_anim_idx = anim_idx,
-            ActionMoveFreeMode::Stop => self.stop_anim_idx = anim_idx,
+            ActionMoveFreeMode::Stop1 => self.stop_anim_idx = anim_idx,
+            ActionMoveFreeMode::Stop2 => self.stop_anim_idx = anim_idx,
             ActionMoveFreeMode::Move => {}
         }
 
-        self.current_time = 0.0;
-        self.anim_offset_time = 0.0;
-        self.local_fade_in_weight = 1.0;
+        self.anim_time = 0.0;
         self.keep_level = self.inst.keep_level;
     }
 
@@ -405,28 +381,38 @@ impl LogicActionMoveFree {
         let start = &inst_act.starts[self.start_anim_idx as usize];
         let mut res = UpdateRes::new(chara_dir);
 
-        self.current_time += ctxa.time_step;
-        let adjusted_time = self.current_time + self.anim_offset_time;
+        self.anim_time += ctxa.time_step;
 
-        if strict_gt!(adjusted_time, start.turn_in_place_end) {
+        if strict_gt!(self.anim_time, start.turn_in_place_end) {
             self.keep_level = inst_act.keep_level;
         }
 
-        self.handle_fade_in(&start.anim, ctxa.time_step);
+        if self.fade_in_weight < 1.0 {
+            if !self.smooth_move_switch {
+                self.fade_in_weight = start.anim.fade_in_weight(self.fade_in_weight, ctxa.time_step);
+            }
+            else {
+                self.fade_in_weight =
+                    update_fade_in(self.fade_in_weight, ctxa.time_step, self.inst.smooth_move_duration);
+                if self.fade_in_weight >= 1.0 {
+                    self.smooth_move_switch = false;
+                }
+            }
+        }
 
-        self.root_motion.update(start.anim.ratio_saturating(adjusted_time))?;
+        self.root_motion.update(start.anim.ratio_saturating(self.anim_time))?;
         let speed = self.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
         res.set_dir_speed(chara_dir, speed); // Setup default values
 
         'X: {
             // Turn inplace
-            if loose_le!(adjusted_time, start.turn_in_place_end + CFG_SPF) {
+            if loose_le!(self.anim_time, start.turn_in_place_end + CFG_SPF) {
                 let chara_dir = ctxa.chara_phy.direction_xz();
                 let new_direction = self.start_turn_angle_step.rotate(chara_dir);
                 res.set_dir_speed(new_direction, speed);
                 // println!(
-                //     "update_start(trun) => adjusted_time:{} chara_dir:{:?} new_direction:{:?}",
-                //     adjusted_time, chara_dir, new_direction
+                //     "update_start(trun) => self.anim_time:{} chara_dir:{:?} new_direction:{:?}",
+                //     self.anim_time, chara_dir, new_direction
                 // );
             }
             else {
@@ -458,16 +444,19 @@ impl LogicActionMoveFree {
                 }
                 // Stop
                 else {
-                    if loose_le!(adjusted_time, start.quick_stop_end) {
+                    if loose_le!(self.anim_time, start.quick_stop_end) {
                         res.exit();
                     }
                     else {
                         let phase = inst_act
                             .anim_move
-                            .ratio_saturating(inst_act.anim_move.duration - (start.anim.duration - adjusted_time));
+                            .ratio_saturating(inst_act.anim_move.duration - (start.anim.duration - self.anim_time));
                         match inst_act.find_stop_by_phase(phase) {
-                            Some((stop_idx, _, offset)) => {
-                                res.enter2(ActionMoveFreeMode::Stop, stop_idx as u16, offset);
+                            Some((stop_idx, InstActionMoveFreeStop::Stop1(_))) => {
+                                res.enter(ActionMoveFreeMode::Stop1, stop_idx as u16);
+                            }
+                            Some((stop_idx, InstActionMoveFreeStop::Stop2(_))) => {
+                                res.enter(ActionMoveFreeMode::Stop2, stop_idx as u16);
                             }
                             None => res.exit(),
                         };
@@ -476,7 +465,7 @@ impl LogicActionMoveFree {
             }
         }
 
-        if res.is_keep() && loose_ge!(adjusted_time, start.anim.duration) {
+        if res.is_keep() && loose_ge!(self.anim_time, start.anim.duration) {
             res.enter(ActionMoveFreeMode::Move, u16::MAX);
         }
         return Ok(res);
@@ -485,7 +474,6 @@ impl LogicActionMoveFree {
     fn prepare_move(&mut self, _ctxa: &mut ContextAction, _change: &OptEnter) -> XResult<()> {
         if self.mode != ActionMoveFreeMode::Move {
             self.init_anim(ActionMoveFreeMode::Move, 0);
-            self.local_fade_in_weight = ifelse!(self.inst.anim_move.fade_in <= 0.0, 1.0, 0.0);
             self.root_motion.set_local_id(self.inst.anim_move.local_id, 0.0)?;
         }
         Ok(())
@@ -496,13 +484,10 @@ impl LogicActionMoveFree {
         let chara_dir = ctxa.chara_phy.direction_xz();
         let mut res = UpdateRes::new(chara_dir);
 
-        self.current_time += ctxa.time_step;
-        let adjusted_time = self.current_time + self.anim_offset_time;
-
-        self.handle_fade_in(&inst_act.anim_move, ctxa.time_step);
+        self.anim_time += ctxa.time_step;
 
         self.root_motion
-            .update(self.inst.anim_move.ratio_unsafe(adjusted_time))?;
+            .update(self.inst.anim_move.ratio_unsafe(self.anim_time))?;
         let speed = self.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
         res.set_dir_speed(chara_dir, speed); // Setup default values
 
@@ -535,16 +520,13 @@ impl LogicActionMoveFree {
             }
             // Stop
             else {
-                let phase = inst_act.anim_move.ratio_warpping(adjusted_time);
+                let phase = inst_act.anim_move.ratio_warpping(self.anim_time);
                 match inst_act.find_stop_by_phase(phase) {
-                    Some((stop_idx, _, offset)) => {
-                        log::info!(
-                            "find_stop_by_phase phase={} stop_idx={} offset={}",
-                            phase,
-                            stop_idx,
-                            offset
-                        );
-                        res.enter2(ActionMoveFreeMode::Stop, stop_idx as u16, offset);
+                    Some((stop_idx, InstActionMoveFreeStop::Stop1(_))) => {
+                        res.enter(ActionMoveFreeMode::Stop1, stop_idx as u16);
+                    }
+                    Some((stop_idx, InstActionMoveFreeStop::Stop2(_))) => {
+                        res.enter(ActionMoveFreeMode::Stop2, stop_idx as u16);
                     }
                     None => res.exit(),
                 };
@@ -562,194 +544,302 @@ impl LogicActionMoveFree {
         unimplemented!()
     }
 
-    fn prepare_stop(&mut self, _ctxa: &mut ContextAction, enter: &OptEnter) -> XResult<()> {
-        self.init_anim(ActionMoveFreeMode::Stop, enter.anim_idx);
-        self.anim_offset_time = enter.anim_offset_time;
+    fn prepare_stop1(&mut self, _ctxa: &mut ContextAction, enter: &OptEnter) -> XResult<()> {
+        self.stop_prev_mode = self.mode;
+        self.stop_prev_anim_time = self.anim_time;
 
-        let stop = &self.inst.stops[enter.anim_idx as usize];
-        self.local_fade_in_weight = ifelse!(stop.anim.fade_in <= 0.0, 1.0, 0.0);
-        self.root_motion
-            .set_local_id(stop.anim.local_id, stop.anim.ratio_saturating(self.anim_offset_time))?;
+        self.init_anim(ActionMoveFreeMode::Stop1, enter.anim_idx);
+
+        let stop1 = self.inst.stops[enter.anim_idx as usize].unwrap_stop1();
+        self.root_motion.set_local_id(stop1.anim.local_id, 0.0)?;
 
         self.set_derive_self(true);
         Ok(())
     }
 
-    fn update_stop(&mut self, ctxa: &mut ContextAction) -> XResult<UpdateRes> {
+    fn update_stop1(&mut self, ctxa: &mut ContextAction) -> XResult<UpdateRes> {
         let chara_dir = ctxa.chara_phy.direction_xz();
         let inst_act = self.inst.clone();
-        let stop = &inst_act.stops[self.stop_anim_idx as usize];
+        let stop1 = inst_act.stops[self.stop_anim_idx as usize].unwrap_stop1();
         let mut res = UpdateRes::new(chara_dir);
 
-        self.current_time += ctxa.time_step;
-        let adjusted_time = self.current_time + self.anim_offset_time;
+        self.anim_time += ctxa.time_step;
 
-        // self.keep_level = match loose_le!(adjusted_time, stop.speed_down_end) {
+        // self.keep_level = match loose_le!(adjusted_time, stop1.speed_down_end) {
         //     true => self.inst.keep_level_special,
         //     false => self.inst.keep_level,
         // };
 
-        self.handle_fade_in(&stop.anim, ctxa.time_step);
-
-        self.root_motion.update(stop.anim.ratio_saturating(adjusted_time))?;
+        self.root_motion.update(stop1.anim.ratio_saturating(self.anim_time))?;
         let speed: f32 =
             self.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
         res.set_dir_speed(chara_dir, speed);
 
-        if loose_ge!(adjusted_time, stop.anim.duration) {
+        if loose_ge!(self.anim_time, stop1.anim.duration) {
             res.exit();
         }
         return Ok(res);
     }
 
-    #[inline(always)]
-    fn handle_fade_in(&mut self, anim: &InstAnimation, time_step: f32) {
-        if self.local_fade_in_weight < 1.0 {
-            self.local_fade_in_weight = anim.fade_in_weight(self.local_fade_in_weight, time_step);
-        }
+    fn prepare_stop2(&mut self, _ctxa: &mut ContextAction, enter: &OptEnter) -> XResult<()> {
+        self.stop_prev_mode = self.mode;
+        self.stop_prev_anim_time = self.anim_time;
 
-        if self.fade_in_weight < 1.0 {
-            if !self.smooth_move_switch {
-                self.fade_in_weight = anim.fade_in_weight(self.fade_in_weight, time_step);
-            }
-            else {
-                self.fade_in_weight = calc_fade_in(self.fade_in_weight, time_step, self.inst.smooth_move_duration);
-                if self.fade_in_weight >= 1.0 {
-                    self.smooth_move_switch = false;
-                }
-            }
+        self.init_anim(ActionMoveFreeMode::Stop2, enter.anim_idx);
+
+        let stop2 = self.inst.stops[enter.anim_idx as usize].unwrap_stop2();
+        self.root_motion.set_local_id(stop2.anim_stop.local_id, 0.0)?;
+
+        self.set_derive_self(true);
+        Ok(())
+    }
+
+    fn update_stop2(&mut self, ctxa: &mut ContextAction) -> XResult<UpdateRes> {
+        let chara_dir = ctxa.chara_phy.direction_xz();
+        let inst_act = self.inst.clone();
+        let stop2 = inst_act.stops[self.stop_anim_idx as usize].unwrap_stop2();
+        let mut res = UpdateRes::new(chara_dir);
+
+        self.anim_time += ctxa.time_step;
+
+        // self.keep_level = match loose_le!(adjusted_time, stop2.speed_down_end) {
+        //     true => self.inst.keep_level_special,
+        //     false => self.inst.keep_level,
+        // };
+
+        self.root_motion
+            .update(stop2.anim_stop.ratio_saturating(self.anim_time))?;
+        let speed: f32 =
+            self.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step * self.inst.speed_ratio;
+        res.set_dir_speed(chara_dir, speed);
+
+        if loose_ge!(self.anim_time, stop2.anim_stop.duration) {
+            res.exit();
         }
+        return Ok(res);
     }
 
     fn try_enter_smooth(&mut self, ctxa: &mut ContextAction, args: &ActionStartArgs) -> XResult<bool> {
-        fn init_smooth(
-            zelf: &mut LogicActionMoveFree,
-            prev_mov: &LogicActionMoveFree,
-            mode: ActionMoveFreeMode,
-            anim_idx: u16,
-        ) {
-            zelf.init_anim(mode, anim_idx);
-            zelf.smooth_move_switch = true;
-            zelf.fade_in_weight = 0.0;
-            zelf.keep_level = prev_mov.keep_level;
-        }
+        // fn init_smooth(
+        //     zelf: &mut LogicActionMoveFree,
+        //     prev_mov: &LogicActionMoveFree,
+        //     mode: ActionMoveFreeMode,
+        //     anim_idx: u16,
+        // ) {
+        //     zelf.init_anim(mode, anim_idx);
+        //     zelf.smooth_move_switch = true;
+        //     zelf.fade_in_weight = 0.0;
+        //     zelf.keep_level = prev_mov.keep_level;
+        // }
 
-        let prev_act = ok_or!(args.prev_action; return Ok(false));
-        let inst_act = self.inst.clone();
+        // let prev_act = ok_or!(args.prev_action; return Ok(false));
+        // let inst_act = self.inst.clone();
 
-        if !inst_act.smooth_move_froms.contains(&prev_act.tmpl_id()) {
-            return Ok(false);
-        }
+        // if !inst_act.smooth_move_froms.contains(&prev_act.tmpl_id()) {
+        //     return Ok(false);
+        // }
 
-        if let Ok(prev_mov) = prev_act.cast::<LogicActionMoveFree>() {
-            if prev_mov.mode == ActionMoveFreeMode::Move {
-                let prev_adjusted_time = prev_mov.current_time + prev_mov.anim_offset_time;
-                let prev_ratio = prev_mov.inst.anim_move.ratio_warpping(prev_adjusted_time);
+        // if let Ok(prev_mov) = prev_act.cast::<LogicActionMoveFree>() {
+        //     if prev_mov.mode == ActionMoveFreeMode::Move {
+        //         let prev_adjusted_time = prev_mov.anim_time + prev_mov.anim_offset_time;
+        //         let prev_ratio = prev_mov.inst.anim_move.ratio_warpping(prev_adjusted_time);
 
-                init_smooth(self, &prev_mov, ActionMoveFreeMode::Move, 0);
-                self.anim_offset_time = inst_act.anim_move.duration * prev_ratio;
+        //         init_smooth(self, &prev_mov, ActionMoveFreeMode::Move, 0);
+        //         self.anim_offset_time = inst_act.anim_move.duration * prev_ratio;
 
-                self.smooth_move_start_speed =
-                    prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
-                self.root_motion.set_local_id(inst_act.anim_move.local_id, prev_ratio)?;
-                return Ok(true);
-            }
-            else if prev_mov.mode == ActionMoveFreeMode::Start {
-                let prev_start = &prev_mov.inst.starts[prev_mov.start_anim_idx as usize];
-                let prev_adjusted_time = prev_mov.current_time + prev_mov.anim_offset_time;
-                let prev_x_ratio = ratio_warpping(
-                    prev_adjusted_time - prev_start.turn_in_place_end,
-                    prev_start.anim.duration - prev_start.turn_in_place_end,
-                );
+        //         self.smooth_move_start_speed =
+        //             prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
+        //         self.root_motion.set_local_id(inst_act.anim_move.local_id, prev_ratio)?;
+        //         return Ok(true);
+        //     }
+        //     else if prev_mov.mode == ActionMoveFreeMode::Start {
+        //         let prev_start = &prev_mov.inst.starts[prev_mov.start_anim_idx as usize];
+        //         let prev_adjusted_time = prev_mov.anim_time + prev_mov.anim_offset_time;
+        //         let prev_x_ratio = ratio_warpping(
+        //             prev_adjusted_time - prev_start.turn_in_place_end,
+        //             prev_start.anim.duration - prev_start.turn_in_place_end,
+        //         );
 
-                if let Some((start_idx, start)) = inst_act.find_start_by_angle(0.0) {
-                    init_smooth(self, &prev_mov, ActionMoveFreeMode::Start, start_idx as u16);
-                    self.anim_offset_time =
-                        start.turn_in_place_end + prev_x_ratio * (start.anim.duration - start.turn_in_place_end);
+        //         if let Some((start_idx, start)) = inst_act.find_start_by_angle(0.0) {
+        //             init_smooth(self, &prev_mov, ActionMoveFreeMode::Start, start_idx as u16);
+        //             self.anim_offset_time =
+        //                 start.turn_in_place_end + prev_x_ratio * (start.anim.duration - start.turn_in_place_end);
 
-                    self.smooth_move_start_speed =
-                        prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
-                    self.root_motion
-                        .set_local_id(start.anim.local_id, start.anim.ratio_warpping(self.anim_offset_time))?;
-                    return Ok(true);
-                }
-            }
-            else if prev_mov.mode == ActionMoveFreeMode::Stop {
-                let prev_adjusted_time = prev_mov.current_time + prev_mov.anim_offset_time;
-                let prev_ratio = prev_mov
-                    .inst
-                    .calc_stop_phase(prev_mov.stop_anim_idx as usize, prev_adjusted_time);
-                // log::info!(
-                //     "calc_stop_phase stop_idx={} time={} phase={:?}",
-                //     prev_mov.stop_anim_idx,
-                //     prev_adjusted_time,
-                //     prev_ratio
-                // );
-                let prev_ratio = ok_or!(prev_ratio; return Ok(false));
+        //             self.smooth_move_start_speed =
+        //                 prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
+        //             self.root_motion
+        //                 .set_local_id(start.anim.local_id, start.anim.ratio_warpping(self.anim_offset_time))?;
+        //             return Ok(true);
+        //         }
+        //     }
+        //     else if prev_mov.mode == ActionMoveFreeMode::Stop {
+        //         let prev_adjusted_time = prev_mov.anim_time + prev_mov.anim_offset_time;
+        //         let prev_ratio = prev_mov
+        //             .inst
+        //             .calc_stop_phase(prev_mov.stop_anim_idx as usize, prev_adjusted_time);
+        //         // log::info!(
+        //         //     "calc_stop_phase stop_idx={} time={} phase={:?}",
+        //         //     prev_mov.stop_anim_idx,
+        //         //     prev_adjusted_time,
+        //         //     prev_ratio
+        //         // );
+        //         let prev_ratio = ok_or!(prev_ratio; return Ok(false));
 
-                init_smooth(self, &prev_mov, ActionMoveFreeMode::Move, 0);
-                self.anim_offset_time = inst_act.anim_move.duration * prev_ratio;
+        //         init_smooth(self, &prev_mov, ActionMoveFreeMode::Move, 0);
+        //         self.anim_offset_time = inst_act.anim_move.duration * prev_ratio;
 
-                self.smooth_move_start_speed =
-                    prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
-                self.root_motion.set_local_id(inst_act.anim_move.local_id, prev_ratio)?;
-                return Ok(true);
-            }
-        }
+        //         self.smooth_move_start_speed =
+        //             prev_mov.root_motion.position_delta().xz().length() * ctxa.frac_1_time_step;
+        //         self.root_motion.set_local_id(inst_act.anim_move.local_id, prev_ratio)?;
+        //         return Ok(true);
+        //     }
+        // }
 
         Ok(false)
     }
 
     // TODO: remove or fix this
     fn fade_update_impl(&mut self, ctxa: &mut ContextAction) -> XResult<()> {
-        match self.mode {
-            ActionMoveFreeMode::Move => {
-                self.current_time += ctxa.time_step;
-                if self.local_fade_in_weight < 1.0 {
-                    self.local_fade_in_weight = self
-                        .inst
-                        .anim_move
-                        .fade_in_weight(self.local_fade_in_weight, ctxa.time_step);
-                }
-            }
-            _ => {}
-        };
+        // match self.mode {
+        //     ActionMoveFreeMode::Move => {
+        //         self.anim_time += ctxa.time_step;
+        //         if self.local_fade_in_weight < 1.0 {
+        //             self.local_fade_in_weight = self
+        //                 .inst
+        //                 .anim_move
+        //                 .fade_in_weight(self.local_fade_in_weight, ctxa.time_step);
+        //         }
+        //     }
+        //     _ => {}
+        // };
         Ok(())
     }
 
-    fn save_current_animation(&self) -> StateActionAnimation {
-        let adjusted_time = self.current_time + self.anim_offset_time;
-        let anim;
-        let ratio;
+    fn collect_animation(&self, animations: &mut ArrayVec<StateActionAnimation, MAX_ACTION_ANIMATIONS>) {
         match self.mode {
             ActionMoveFreeMode::Start => {
-                anim = match self.inst.starts.get(self.start_anim_idx as usize) {
+                let anim = match self.inst.starts.get(self.start_anim_idx as usize) {
                     Some(start) => &start.anim,
                     None => &self.inst.anim_move,
                 };
-                ratio = anim.ratio_saturating(adjusted_time);
+                let ratio = anim.ratio_saturating(self.anim_time);
+                animations.push(StateActionAnimation::new_with_anim(anim, ratio, 1.0));
             }
             ActionMoveFreeMode::Move => {
-                anim = &self.inst.anim_move;
-                ratio = anim.ratio_warpping(adjusted_time);
+                let ratio = self.inst.anim_move.ratio_warpping(self.anim_time);
+                animations.push(StateActionAnimation::new_with_anim(&self.inst.anim_move, ratio, 1.0));
             }
             ActionMoveFreeMode::Turn => {
-                anim = match self.inst.turns.get(self.turn_anim_idx as usize) {
+                let anim = match self.inst.turns.get(self.turn_anim_idx as usize) {
                     Some(turn) => &turn.anim,
                     None => &self.inst.anim_move,
                 };
-                ratio = anim.ratio_saturating(adjusted_time);
+                let ratio = anim.ratio_saturating(self.anim_time);
+                animations.push(StateActionAnimation::new_with_anim(anim, ratio, 1.0));
             }
-            ActionMoveFreeMode::Stop => {
-                anim = match self.inst.stops.get(self.stop_anim_idx as usize) {
-                    Some(stop) => &stop.anim,
-                    None => &self.inst.anim_move,
-                };
-                ratio = anim.ratio_saturating(adjusted_time);
-            }
+            ActionMoveFreeMode::Stop1 => self.collect_stop1_animation(animations),
+            ActionMoveFreeMode::Stop2 => self.collect_stop2_animation(animations),
+        }
+    }
+
+    fn collect_stop1_animation(&self, animations: &mut ArrayVec<StateActionAnimation, MAX_ACTION_ANIMATIONS>) {
+        let stop1 = self.inst.stops[self.stop_anim_idx as usize].unwrap_stop1();
+        let prev_anim = match self.stop_prev_mode {
+            ActionMoveFreeMode::Start => &self.inst.starts[self.start_anim_idx as usize].anim,
+            ActionMoveFreeMode::Move => &self.inst.anim_move,
+            _ => unreachable!(),
         };
 
-        StateActionAnimation::new_with_anim(&anim, ratio, self.local_fade_in_weight)
+        let weight = lerp(0.0, 1.0, (self.anim_time / stop1.anim.fade_in).min(1.0));
+        let prev_weight = 1.0 - weight;
+
+        if prev_weight > 0.0 {
+            let prev_ratio = prev_anim.ratio_saturating(self.stop_prev_anim_time);
+            animations.push(StateActionAnimation::new_with_anim(prev_anim, prev_ratio, prev_weight));
+        }
+
+        let ratio = stop1.anim.ratio_saturating(self.anim_time);
+        animations.push(StateActionAnimation::new_with_anim(&stop1.anim, ratio, weight));
+    }
+
+    fn collect_stop2_animation(&self, animations: &mut ArrayVec<StateActionAnimation, MAX_ACTION_ANIMATIONS>) {
+        let stop2 = self.inst.stops[self.stop_anim_idx as usize].unwrap_stop2();
+
+        let tmp_r1 = (self.anim_time / stop2.prev_anim_time[1]).min(1.0);
+        let tmp_r2 = 1.0 - (tmp_r1 - 1.0) * (tmp_r1 - 1.0);
+        let mut prev_time = tmp_r2 * stop2.prev_anim_time[0] + self.stop_prev_anim_time;
+        log::debug!(target:"#anim_debug", "tmp_r1: {}, tmp_r2: {}, prev_time: {}", tmp_r1, tmp_r2, prev_time);
+
+        let prev_anim: &crate::instance::InstAnimation;
+        if self.stop_prev_mode == ActionMoveFreeMode::Start {
+            let anim_start = &self.inst.starts[self.start_anim_idx as usize].anim;
+            if prev_time <= anim_start.duration {
+                prev_anim = anim_start;
+            }
+            else {
+                prev_anim = &self.inst.anim_move;
+                prev_time -= anim_start.duration;
+            }
+        }
+        else {
+            debug_assert!(self.stop_prev_mode == ActionMoveFreeMode::Move);
+            prev_anim = &self.inst.anim_move;
+        }
+        let prev_ratio = prev_anim.ratio_saturating(prev_time);
+
+        let no_arm_weight = calc_fade_in(self.anim_time, stop2.no_arm_fade_in);
+        let prev_no_arm_weight = 1.0 - no_arm_weight;
+
+        let prev_arm_weight = calc_fade_out(self.anim_time, stop2.anim_stop.duration, stop2.arm_fade_out);
+        let arm_weight = 1.0 - prev_arm_weight;
+
+        animations.push(
+            *StateActionAnimation::new_with_anim(prev_anim, prev_ratio, prev_no_arm_weight)
+                .set_joint_weights_index(self.joint_weight_no_arm),
+        );
+
+        animations.push(
+            *StateActionAnimation::new_with_anim(prev_anim, prev_ratio, prev_arm_weight)
+                .set_joint_weights_index(self.joint_weight_arm)
+                .set_reuse_layer_id(1),
+        );
+
+        let ratio = stop2.anim_stop.ratio_saturating(self.anim_time);
+        animations.push(
+            *StateActionAnimation::new_with_anim(&stop2.anim_stop, ratio, no_arm_weight)
+                .set_joint_weights_index(self.joint_weight_no_arm),
+        );
+
+        animations.push(
+            *StateActionAnimation::new_with_anim(&stop2.anim_stop, ratio, arm_weight)
+                .set_joint_weights_index(self.joint_weight_arm)
+                .set_reuse_layer_id(2),
+        );
+
+        if let Some(anim_arm_additive) = &stop2.anim_arm_additive {
+            let weight = calc_fade_inout(self.anim_time, stop2.anim_stop.duration, stop2.arm_additive_fade_inout);
+            animations.push(
+                *StateActionAnimation::new_with_anim(anim_arm_additive, 1.0, weight)
+                    .set_joint_weights_index(self.joint_weight_arm)
+                    .set_additive_blending(true),
+            );
+        }
+    }
+
+    pub fn smooth_to_dodge(&self) -> bool {
+        if self.status != LogicActionStatus::Running {
+            return false;
+        }
+        match self.mode {
+            ActionMoveFreeMode::Start => {
+                let start = &self.inst.starts[self.start_anim_idx as usize];
+                self.anim_time > start.quick_stop_end
+            }
+            ActionMoveFreeMode::Move => true,
+            ActionMoveFreeMode::Turn => false,
+            ActionMoveFreeMode::Stop1 => false,
+            ActionMoveFreeMode::Stop2 => false,
+        }
     }
 }
 
@@ -770,7 +860,7 @@ impl LogicActionMoveFree {
 //             _base: StateActionBase::new(ActionType::Move, TmplType::ActionMoveFree),
 //             mode: ActionMoveFreeMode::Move,
 //             switch_time: 5.0,
-//             current_time: 10.0,
+//             anim_time: 10.0,
 //         });
 //         raw_state.id = 123;
 //         raw_state.tmpl_id = id!("Action.Instance.Run/1A");
@@ -797,7 +887,7 @@ impl LogicActionMoveFree {
 //         assert_eq!(state.animations[3], StateActionAnimation::default());
 //         assert_eq!(state.mode, ActionMoveFreeMode::Move);
 //         assert_eq!(state.switch_time, 5.0);
-//         assert_eq!(state.current_time, 10.0);
+//         assert_eq!(state.anim_time, 10.0);
 //     }
 
 //     fn new_move(tenv: &mut TestEnv) -> (LogicActionMoveFree, Rc<InstActionMoveFree>) {
@@ -826,7 +916,7 @@ impl LogicActionMoveFree {
 //         assert_eq!(logic_move.turn_threshold_cos, -1.0);
 //         assert_eq!(logic_move.mode, ActionMoveFreeMode::Start);
 //         assert_eq!(logic_move.switch_time, 0.0);
-//         assert_eq!(logic_move.current_time, 0.0);
+//         assert_eq!(logic_move.anim_time, 0.0);
 //     }
 
 //     #[test]
@@ -843,7 +933,7 @@ impl LogicActionMoveFree {
 //             let ret = logic_move.update(&mut ctx, &mut ctxa).unwrap();
 //             assert!(logic_move.is_running());
 //             assert_eq!(logic_move.mode, ActionMoveFreeMode::Move);
-//             assert_eq!(logic_move.current_time, 0.0);
+//             assert_eq!(logic_move.anim_time, 0.0);
 //             assert_eq!(ret.state.fade_in_weight, SPF / inst_move.anim_move.fade_in);
 //             assert_eq!(ret.state.animations[0].animation_id, ANIME_MOVE_ID);
 //             assert_eq!(ret.state.animations[0].files, RUN_OZZ);
@@ -861,7 +951,7 @@ impl LogicActionMoveFree {
 //             let ret = logic_move.update(&mut ctx, &mut ctxa).unwrap();
 //             assert!(logic_move.is_running());
 //             assert_eq!(logic_move.mode, ActionMoveFreeMode::Start);
-//             assert_eq!(logic_move.current_time, 0.0);
+//             assert_eq!(logic_move.anim_time, 0.0);
 //             assert_eq!(ret.state.fade_in_weight, SPF / inst_move.anim_move.fade_in);
 //             assert_eq!(ret.state.animations[0].animation_id, ANIME_MOVE_ID);
 //             assert_eq!(ret.state.animations[0].files, RUN_OZZ);
@@ -885,7 +975,7 @@ impl LogicActionMoveFree {
 //             let ret = logic_move.update(&mut ctx, &mut ctxa).unwrap();
 //             assert!(logic_move.is_running());
 //             assert_eq!(logic_move.mode, ft.or_last(ActionMoveFreeMode::Start, ActionMoveFreeMode::Move));
-//             assert_eq!(logic_move.current_time, ft.time);
+//             assert_eq!(logic_move.anim_time, ft.time);
 
 //             assert_ulps_eq!(ret.state.fade_in_weight, inst_move.anim_move.fade_in_weight(ft.time(1)));
 //             assert_eq!(ret.state.animations[0].animation_id, ANIME_MOVE_ID);
@@ -921,7 +1011,7 @@ impl LogicActionMoveFree {
 //             let ret = logic_move.update(&mut ctx, &mut ctxa).unwrap();
 //             assert!(logic_move.is_running());
 //             assert_eq!(logic_move.mode, ActionMoveFreeMode::Move);
-//             assert_eq!(logic_move.current_time, ft.time);
+//             assert_eq!(logic_move.anim_time, ft.time);
 
 //             assert_eq!(ret.state.fade_in_weight, 1.0);
 //             assert_eq!(ret.state.animations[0].animation_id, ANIME_MOVE_ID);
@@ -953,7 +1043,7 @@ impl LogicActionMoveFree {
 //             let ret = logic_move.update(&mut ctx, &mut ctxa).unwrap();
 //             assert!(logic_move.is_running());
 //             assert_eq!(logic_move.mode, ActionMoveFreeMode::Move);
-//             assert_eq!(logic_move.current_time, ft.time(1));
+//             assert_eq!(logic_move.anim_time, ft.time(1));
 
 //             assert_eq!(ret.state.fade_in_weight, 1.0);
 //             assert_eq!(ret.state.animations[0].animation_id, ANIME_MOVE_ID);
