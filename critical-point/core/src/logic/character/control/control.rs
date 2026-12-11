@@ -7,7 +7,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use crate::animation::{AnimationFileMeta, Animator, HitMotionSampler};
-use crate::consts::{DEFAULT_TOWARD_DIR_2D, MAX_ACTION_ANIMATION};
+use crate::consts::{DEFAULT_TOWARD_DIR_2D, MAX_ACTION_ANIMATIONS};
 use crate::input::RefInputEventQueue;
 use crate::instance::{InstActionAny, InstActionIdle, InstAiBrain, InstAiRoutine, InstCharacter};
 use crate::logic::action::{DeriveKeeping, LogicActionAny, StateActionAny};
@@ -113,6 +113,13 @@ impl LogicCharaControl {
         init_direction: Vec2xz,
     ) -> XResult<LogicCharaControl> {
         let skeleton = ctx.asset.load_skeleton(inst_chara.skeleton_files)?;
+        let joint_weights_table = match inst_chara.joint_weights_table {
+            true => Some(
+                ctx.asset
+                    .load_joint_weights_table_with(inst_chara.skeleton_files.clone(), &skeleton)?,
+            ),
+            false => None,
+        };
 
         let inst_idle_action: Rc<InstActionIdle> = inst_chara
             .find_first_primary_action(&VirtualKey::Idle)
@@ -160,7 +167,12 @@ impl LogicCharaControl {
             cache_action_states: Vec::with_capacity(16),
             action_events: Vec::new(),
 
-            animator: Animator::new(skeleton, DEFAULT_ACTION_QUEUE_CAP, MAX_ACTION_ANIMATION * 3)?,
+            animator: Animator::new(
+                skeleton,
+                joint_weights_table,
+                DEFAULT_ACTION_QUEUE_CAP,
+                MAX_ACTION_ANIMATIONS * 3,
+            )?,
         })
     }
 
@@ -176,8 +188,8 @@ impl LogicCharaControl {
                 if anime.root_motion {
                     ctx.asset.load_root_motion(anime.files)?;
                 }
-                if anime.weapon_motion {
-                    ctx.asset.load_weapon_motion(anime.files)?;
+                if anime.weapon_control {
+                    ctx.asset.load_weapon_control(anime.files)?;
                 }
                 match animation_files.entry(anime.files) {
                     Entry::Vacant(e) => {
@@ -185,7 +197,7 @@ impl LogicCharaControl {
                     }
                     Entry::Occupied(mut e) => {
                         e.get_mut().root_motion |= anime.root_motion;
-                        e.get_mut().weapon_motion |= anime.weapon_motion;
+                        e.get_mut().weapon_control |= anime.weapon_control;
                     }
                 }
             }
@@ -222,7 +234,7 @@ impl LogicCharaControl {
         &mut self,
         ctx: &mut ContextUpdateEx,
         chara_phy: &LogicCharaPhysics,
-        chara_val: &LogicCharaValue,
+        chara_val: &mut LogicCharaValue,
     ) -> XResult<()> {
         if self.action_queue.is_empty() {
             return xres!(Unexpected; "action queue empty");
@@ -322,6 +334,8 @@ impl LogicCharaControl {
 
         self.new_velocity = Vec3A::ZERO;
         self.new_direction = DEFAULT_TOWARD_DIR_2D;
+
+        self.animator.restore(ctx.frame, states)?;
         Ok(())
     }
 
@@ -346,9 +360,7 @@ impl LogicCharaControl {
         Ok(&self.cache_action_states)
     }
 
-    pub(crate) fn take_states(
-        &mut self,
-    ) -> XResult<(StateCharaControl, Vec<Box<dyn StateActionAny>>)> {
+    pub(crate) fn take_states(&mut self) -> XResult<(StateCharaControl, Vec<Box<dyn StateActionAny>>)> {
         if self.cache_action_states.is_empty() {
             return xres!(LogicBadState; "states already taken");
         }

@@ -16,7 +16,7 @@ use crate::logic::game::{ContextHitGenerate, ContextRestore, ContextUpdateEx, Hi
 use crate::logic::physics::PhyHitCharacterEvent;
 use crate::parameter::{ParamNpc, ParamPlayer};
 use crate::template::{TmplCharacterNpc, TmplStyle};
-use crate::utils::{CustomEvent, NumID, Symbol, XResult, extend};
+use crate::utils::{NumID, Symbol, XResult, extend};
 
 #[repr(C)]
 #[csharp_out(Ref)]
@@ -26,6 +26,7 @@ pub struct StateCharacterInit {
     pub _base: StateBase,
     pub is_player: bool,
     pub skeleton_files: Symbol,
+    pub joint_weights_table: bool,
     pub animation_metas: Vec<AnimationFileMeta>,
     pub view_model: String,
     pub init_position: Vec3A,
@@ -154,6 +155,7 @@ impl LogicCharacter {
             _base: StateBase::new(chara.id, StateType::CharacterInit, LogicType::Character),
             is_player: inst_chara.is_player,
             skeleton_files: inst_chara.skeleton_files.clone(),
+            joint_weights_table: inst_chara.joint_weights_table,
             animation_metas,
             view_model: view_model.to_string(),
             init_position,
@@ -188,7 +190,7 @@ impl LogicCharacter {
 
     #[inline]
     pub fn update_control(&mut self, ctx: &mut ContextUpdateEx) -> XResult<()> {
-        self.control.update(ctx, &self.physics, &self.value)
+        self.control.update(ctx, &self.physics, &mut self.value)
     }
 
     #[inline]
@@ -208,9 +210,14 @@ impl LogicCharacter {
         ctx: &mut ContextHitGenerate<HitCharacterEvent>,
         phy_event: &PhyHitCharacterEvent,
     ) -> XResult<()> {
-        let event_count = self
-            .physics
-            .detect_hits(&mut dst_chara.physics, ctx, &self.control, phy_event)?;
+        let event_count = self.physics.detect_hits(
+            ctx,
+            &self.value,
+            &mut dst_chara.physics,
+            &dst_chara.value,
+            &self.control,
+            phy_event,
+        )?;
         if event_count == 0 {
             return Ok(());
         }

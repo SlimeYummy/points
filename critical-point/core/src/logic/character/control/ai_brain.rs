@@ -22,9 +22,9 @@ impl LogicCharaControl {
         if self.target_chara.is_valid() {
             if let Some(idx) = ctx.characters.iter().position(|c| c.id() == self.target_chara) {
                 let target_pos = ctx.characters[idx].physics().position();
-                let dist_sq = (chara_phy.position() - target_pos).length_squared();
+                let distance = chara_phy.distance_to_chara_xz(ctx.characters[idx].physics());
 
-                if dist_sq <= inst_ai_brain.aggro_sphere.radius_sq() {
+                if distance <= inst_ai_brain.aggro_sphere.radius {
                     // Target in aggro sphere.
                     self.aggro_last_time = ctx.time.time;
                 }
@@ -79,6 +79,7 @@ impl LogicCharaControl {
             self.ai_thinking.target_chara = self.target_chara;
             self.ai_thinking.target_chara_idx = idx as u32;
             self.ai_thinking.target_chara_pos = target.physics().position();
+            self.ai_thinking.target_chara_distance_radius = target.physics().distance_radius;
         }
         else {
             self.aggro_last_time = 0.0;
