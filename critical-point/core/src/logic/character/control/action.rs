@@ -224,7 +224,7 @@ impl LogicCharaControl {
         &mut self,
         ctx: &mut ContextUpdateEx,
         chara_phy: &LogicCharaPhysics,
-        chara_val: &LogicCharaValue,
+        chara_val: &mut LogicCharaValue,
     ) -> XResult<()> {
         // Clear temporary values
         self.new_velocity = Vec3A::ZERO;
@@ -252,6 +252,9 @@ impl LogicCharaControl {
         self.new_velocity = ret.new_velocity;
         self.new_direction = ret.new_direction;
         self.new_gravity = ret.new_gravity;
+
+        chara_val.poise_level = ret.poise_level;
+        chara_val.dodge_active = ret.dodge_active;
 
         if ret.clear_preinput {
             if let Some(player_inputs) = self.player_inputs.as_ref() {
@@ -290,10 +293,11 @@ impl LogicCharaControl {
             }
         };
 
+        let joint_weights_table = self.animator.joint_weights_table().clone();
         self.action_queue.enqueue_with(
             ctx,
-            |ctx, logic_act| try_reuse_logic_action(logic_act, ctx, next_act.action.clone()),
-            |ctx| new_logic_action(ctx, next_act.action.clone()),
+            |ctx, logic_act| try_reuse_logic_action(logic_act, ctx, next_act.action.clone(), None),
+            |ctx| new_logic_action(ctx, next_act.action.clone(), joint_weights_table.clone()),
         )?;
 
         let (prev_act, current_act) = self.action_queue.last2_mut(); // verified
@@ -367,14 +371,13 @@ impl LogicCharaControl {
         self.cache_action_states.reserve(self.action_queue.len());
 
         // Collect states
-        let mut unused_weight = 1.0;
-        let mut zero_count = 0;
-        for logic_act in self.action_queue.iter_mut().rev() {
-            if unused_weight <= 0.0 {
-                zero_count += 1;
+        let mut fade_in_done_idx = 0;
+        for (idx, logic_act) in self.action_queue.iter_mut().enumerate() {
+            if logic_act.fade_in_weight >= 1.0 {
+                fade_in_done_idx = idx;
             }
 
-            let mut act_state = logic_act.save();
+            let act_state = logic_act.save();
             #[cfg(debug_assertions)]
             {
                 debug_assert!(
@@ -400,11 +403,10 @@ impl LogicCharaControl {
                 }
             }
 
-            act_state.fade_in_weight = (unused_weight * act_state.fade_in_weight).clamp(0.0, 1.0);
-            unused_weight = (unused_weight - act_state.fade_in_weight).max(0.0);
+            // act_state.fade_in_weight = (unused_weight * act_state.fade_in_weight).clamp(0.0, 1.0);
+            // unused_weight = (unused_weight - act_state.fade_in_weight).max(0.0);
             self.cache_action_states.push(act_state);
         }
-        self.cache_action_states.reverse();
 
         if let Some(previous_frame_state) = previous_frame_state {
             // Insert previous frame state before current frame state.
@@ -420,7 +422,7 @@ impl LogicCharaControl {
             chara_phy,
             Some(&self.ai_thinking),
         );
-        for idx in 0..zero_count {
+        for idx in 0..fade_in_done_idx {
             if self.action_queue[idx].is_fading() {
                 self.action_queue[idx].stop(ctx, &mut ctxa)?;
             }
