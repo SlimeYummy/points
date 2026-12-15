@@ -450,7 +450,7 @@ impl LogicGame {
             chara.update_control(&mut ctx_ex)?;
         }
 
-        // Update character control
+        // Update character physics
         for idx in 0..self.characters.len() {
             if !self.characters[idx].is_alive() {
                 continue;
@@ -523,7 +523,7 @@ mod tests {
     use crate::parameter::{ParamNpc, ParamPlayer, ParamZone};
     use crate::utils::{RawInput, RawKey, id};
 
-    #[ctor::ctor]
+    #[ctor::ctor(unsafe)]
     fn test_init_jolt_physics() {
         jolt_physics_rs::global_initialize();
     }

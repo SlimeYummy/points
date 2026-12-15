@@ -10,7 +10,7 @@ use crate::logic::character::LogicCharacter;
 use crate::logic::game::game::LogicSystems;
 use crate::logic::system::StateSet;
 use crate::logic::zone::LogicZone;
-use crate::utils::{HistoryVecRest, NumID, Symbol, XResult, force_mut};
+use crate::utils::{BeHitResponse, HistoryVecRest, NumID, Symbol, TmplID, XResult};
 
 //
 // Context Update
@@ -95,7 +95,7 @@ impl<'t> ContextUpdateEx<'t> {
     // Safety: test only.
     #[cfg(test)]
     pub(crate) fn time_mut(&mut self) -> &mut GameTime {
-        unsafe { force_mut(self.time) }
+        unsafe { crate::utils::force_mut(self.time) }
     }
 }
 
@@ -216,11 +216,14 @@ impl<'t, E> ContextHitUpdate<'t, E> {
 pub struct HitCharacterEvent {
     pub src_chara_id: NumID,
     pub dst_chara_id: NumID,
-    pub group: Symbol,
-    pub box_index: u16,
-    pub group_index: u16,
+    pub hit_group: Symbol,
+    pub hit_box_id: u16,
+    pub hit_group_id: u16,
     pub box_hit_times: u16,
     pub group_hit_times: u16,
+    pub action: TmplID,
+    /// How dst_chara responds to this hit (Injure, Dodge ...).
+    pub be_hit_response: BeHitResponse,
     // Normal for this collision, direction along which to move dst_chara out of collision along the shortest path.
     pub collision_normal: Vec3A,
     // The average position of all collision points

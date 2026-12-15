@@ -29,9 +29,13 @@ pub const INVALID_ACTION_ID: u32 = u32::MAX;
 pub const INVALID_ANIMATION_ID: u16 = u16::MAX;
 pub const INVALID_AI_TASK_ID: u32 = u32::MAX;
 
-pub const MAX_ACTION_ANIMATION: usize = 5;
-pub const ACTION_WEIGHT_THRESHOLD: f32 = 0.01;
-pub const ACTION_DEFAULT_FADE_IN: f32 = 10.0 / FPS;
+pub const MAX_JOINT_WEIGHTS_TABLE: usize = 255 - 1;
+pub const EMPTY_JOINT_WEIGHT_INDEX: u8 = 255;
+
+/// The max animaitons count for an action
+pub const MAX_ACTION_ANIMATIONS: usize = 6;
+/// The max layers count for an animation
+pub const MAX_ANIMATION_LAYERS: usize = 4;
 
 pub const MAX_WALK_DIR_LENGTH: f32 = 0.5;
 pub const MIN_RUN_DIR_LENGTH: f32 = 0.5;
