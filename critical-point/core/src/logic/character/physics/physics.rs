@@ -34,7 +34,7 @@ pub struct CharacterLocation {
 )]
 #[rkyv(derive(Debug))]
 pub struct StateCharaHitBoxPair {
-    pub box_index: u16,
+    pub box_id: u16,
     pub dst_chara_id: NumID,
     pub last_hit_time: f32,
     pub hit_times: u16,
@@ -101,11 +101,19 @@ impl WsCharaPhysics {
     pub fn position_xz(&self) -> Vec2xz {
         Vec2xz::from_vec3a(self.position)
     }
-    
+
     /// Calculate the distance to character, excluding the distance radius. The result can be negative if they are overlapping.
     #[inline]
     pub fn distance_to_chara(&self, other: &WsCharaPhysics) -> f32 {
         self.position.distance(other.position) - self.distance_radius - other.distance_radius
+    }
+
+    /// Calculate the distance to character XZ, excluding the distance radius. The result can be negative if they are overlapping.
+    #[inline]
+    pub fn distance_to_chara_xz(&self, other: &WsCharaPhysics) -> f32 {
+        Vec2xz::from_vec3a(self.position).distance(Vec2xz::from_vec3a(other.position))
+            - self.distance_radius
+            - other.distance_radius
     }
 
     /// Calculate the distance to position, excluding the distance radius. The result can be negative if they are overlapping.
@@ -114,7 +122,7 @@ impl WsCharaPhysics {
         self.position.distance(other_pos) - self.distance_radius - other_dsitance_radius
     }
 
-    /// Calculate the distance to position, excluding the distance radius. The result can be negative if they are overlapping.
+    /// Calculate the distance to position XZ, excluding the distance radius. The result can be negative if they are overlapping.
     #[inline]
     pub fn distance_to_pos_xz(&self, other_pos: Vec2xz, other_dsitance_radius: f32) -> f32 {
         Vec2xz::from_vec3a(self.position).distance(other_pos) - self.distance_radius - other_dsitance_radius
@@ -185,7 +193,8 @@ impl LogicCharaPhysics {
         init_direction: Vec2xz,
     ) -> XResult<LogicCharaPhysics> {
         let init_rotation = quat_from_default_toward_xz(init_direction);
-        let (character, distance_radius) = LogicCharaPhysics::init_bounding(ctx, &inst_chara, init_position, init_rotation)?;
+        let (character, distance_radius) =
+            LogicCharaPhysics::init_bounding(ctx, &inst_chara, init_position, init_rotation)?;
         let (target_body, target_shape, joint_bindings) =
             LogicCharaPhysics::init_bodies(ctx, chara_id, &inst_chara, init_position, init_rotation)?;
 

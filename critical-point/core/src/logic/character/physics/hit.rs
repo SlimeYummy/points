@@ -5,9 +5,10 @@ use crate::animation::{HitMotion, HitSampler};
 use crate::consts::MAX_HIT_TIMES_PER_FRAME;
 use crate::logic::character::control::LogicCharaControl;
 use crate::logic::character::physics::physics::{LogicCharaPhysics, StateCharaHitBoxPair, StateCharaHitGroupPair};
+use crate::logic::character::value::LogicCharaValue;
 use crate::logic::game::{ContextHitGenerate, ContextUpdateEx, HitCharacterEvent};
 use crate::logic::physics::{PhyBodyUserData, PhyHitCharacterEvent, phy_layer};
-use crate::utils::{XResult, find_offset_by, ok_or, strict_lt, xfrom};
+use crate::utils::{BeHitResponse, XResult, find_offset_by, ok_or, strict_lt, xfrom};
 
 impl LogicCharaPhysics {
     pub(super) fn handle_action_changed(
@@ -72,12 +73,12 @@ impl LogicCharaPhysics {
             sampler_time: f32,
             chara_isometry: Isometry3A,
         ) -> XResult<()> {
-            let box_idx = sampler.box_index as usize;
-            let Some(asset_box) = hit_motion.find_box(sampler.box_index)
+            let box_idx = sampler.box_id as usize;
+            let Some(asset_box) = hit_motion.find_box(sampler.box_id)
             else {
                 debug_assert!(
                     false,
-                    "character={}, hit_motion={}, box_index={} Invalid hit box",
+                    "character={}, hit_motion={}, box_id={} Invalid hit box",
                     zelf.chara_id,
                     hit_motion.name(),
                     box_idx
@@ -97,7 +98,7 @@ impl LogicCharaPhysics {
                         hit_isometry.translation,
                         hit_isometry.rotation,
                     );
-                    settings.user_data = PhyBodyUserData::new_hit(zelf.chara_id, asset_box.box_index).into();
+                    settings.user_data = PhyBodyUserData::new_hit(zelf.chara_id, asset_box.box_id).into();
                     zelf.body_ids[box_idx] = body_itf.create_add_body(&settings, true).map_err(xfrom!())?;
                 }
                 else {
@@ -116,9 +117,9 @@ impl LogicCharaPhysics {
                     body_itf.destroy_body(zelf.body_ids[box_idx]);
                     zelf.body_ids[box_idx] = BodyID::INVALID;
 
-                    zelf.box_pairs.retain(|p| p.box_index != asset_box.box_index);
+                    zelf.box_pairs.retain(|p| p.box_id != asset_box.box_id);
 
-                    let asset_group = &hit_motion.groups()[asset_box.group_index as usize];
+                    let asset_group = &hit_motion.groups()[asset_box.group_id as usize];
                     if !asset_group.in_time_loose(sampler_time) {
                         zelf.group_pairs.retain(|p| p.group != asset_group.name);
                     }
@@ -132,32 +133,34 @@ impl LogicCharaPhysics {
 
     pub(crate) fn detect_hits(
         &mut self,
-        dst_chara_phy: &mut LogicCharaPhysics,
         ctx: &mut ContextHitGenerate<HitCharacterEvent>,
+        _src_chara_val: &LogicCharaValue,
+        dst_chara_phy: &mut LogicCharaPhysics,
+        dst_chara_val: &LogicCharaValue,
         chara_act: &LogicCharaControl,
         phy_event: &PhyHitCharacterEvent,
     ) -> XResult<usize> {
         let curr_act = ok_or!(chara_act.current_action_with_log(); return Ok(0));
         let sampler = ok_or!(chara_act.hit_motion_sampler_with_log(); return Ok(0));
 
-        let Some(asset_box) = sampler.hit_motion.find_box(phy_event.src_box_index)
+        let Some(asset_box) = sampler.hit_motion.find_box(phy_event.src_box_id)
         else {
             debug_assert!(
                 false,
-                "character={}, action={}, box_index={}, invalid hit box index",
-                self.chara_id, curr_act.inst.tmpl_id, phy_event.src_box_index
+                "character={}, action={}, box_id={}, invalid hit box index",
+                self.chara_id, curr_act.inst.tmpl_id, phy_event.src_box_id
             );
             return Ok(0);
         };
 
-        let Some(inst_hit) = find_offset_by(&curr_act.inst.hits, asset_box.group_index as usize, |hit| {
+        let Some(inst_hit) = find_offset_by(&curr_act.inst.hits, asset_box.group_id as usize, |hit| {
             hit.group == asset_box.group
         })
         else {
             debug_assert!(
                 false,
-                "character={}, action={}, group_index={}, instHit not found",
-                self.chara_id, curr_act.inst.tmpl_id, asset_box.group_index
+                "character={}, action={}, group_id={}, instHit not found",
+                self.chara_id, curr_act.inst.tmpl_id, asset_box.group_id
             );
             return Ok(0);
         };
@@ -184,12 +187,12 @@ impl LogicCharaPhysics {
         let box_pair = match self
             .box_pairs
             .iter_mut()
-            .find(|p| p.box_index == asset_box.box_index && p.dst_chara_id == phy_event.dst_chara_id)
+            .find(|p| p.box_id == asset_box.box_id && p.dst_chara_id == phy_event.dst_chara_id)
         {
             Some(p) => p,
             None => {
                 self.box_pairs.push(StateCharaHitBoxPair {
-                    box_index: phy_event.src_box_index,
+                    box_id: phy_event.src_box_id,
                     dst_chara_id: phy_event.dst_chara_id,
                     last_hit_time: ctx.time - inst_hit.box_min_interval,
                     hit_times: 0,
@@ -214,21 +217,27 @@ impl LogicCharaPhysics {
             box_pair.hit_times += 1;
             group_pair.hit_times += 1;
 
+            let be_hit_response = match dst_chara_val.dodge_active {
+                true => BeHitResponse::Dodge,
+                false => BeHitResponse::Injure,
+            };
+
             self.hit_events.push(ctx.events.len());
             dst_chara_phy.be_hit_events.push(ctx.events.len());
 
             ctx.events.push(HitCharacterEvent {
                 src_chara_id: self.chara_id,
                 dst_chara_id: dst_chara_phy.chara_id,
-                group: asset_box.group,
-                box_index: asset_box.box_index,
-                group_index: asset_box.group_index,
+                hit_group: asset_box.group,
+                hit_box_id: asset_box.box_id,
+                hit_group_id: asset_box.group_id,
                 box_hit_times: box_pair.hit_times,
                 group_hit_times: group_pair.hit_times,
+                action: curr_act.inst.tmpl_id,
+                be_hit_response,
                 collision_normal: phy_event.world_space_normal,
                 collision_point_average: phy_event.collision_point_average,
                 character_vector: dst_chara_phy.position - self.ws.position,
-                ..Default::default()
             });
 
             event_count += 1;

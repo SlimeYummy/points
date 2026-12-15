@@ -14,7 +14,7 @@ use crate::utils::NumID;
 pub(crate) enum PhyBodyUserData {
     None,
     Zone,
-    Hit { chara_id: NumID, hit: u16 },
+    Hit { chara_id: NumID, hit_box_id: u16 },
     Character { id: NumID },
     _Padding_([u8; 7]),
 }
@@ -26,8 +26,8 @@ impl PhyBodyUserData {
         PhyBodyUserData::Zone
     }
 
-    pub(crate) fn new_hit(chara_id: NumID, hit: u16) -> PhyBodyUserData {
-        PhyBodyUserData::Hit { chara_id, hit }
+    pub(crate) fn new_hit(chara_id: NumID, hit_box_id: u16) -> PhyBodyUserData {
+        PhyBodyUserData::Hit { chara_id, hit_box_id }
     }
 
     pub(crate) fn new_character(id: NumID) -> PhyBodyUserData {
@@ -64,7 +64,7 @@ pub(crate) enum PhyContactState {
 #[derive(Debug)]
 pub(crate) struct PhyHitCharacterEvent<'t> {
     pub(crate) src_chara_id: NumID,
-    pub(crate) src_box_index: u16,
+    pub(crate) src_box_id: u16,
     pub(crate) dst_chara_id: NumID,
     pub(crate) src_body: &'t Body,
     pub(crate) dst_body: &'t Body,
@@ -95,12 +95,12 @@ impl<'t> PhyContactCollector<'t> {
             (
                 Hit {
                     chara_id: src_chara_id,
-                    hit,
+                    hit_box_id,
                 },
                 Character { id: dst_chara_id },
             ) => self.game.on_hit_character(&PhyHitCharacterEvent {
                 src_chara_id,
-                src_box_index: hit,
+                src_box_id: hit_box_id,
                 dst_chara_id,
                 src_body: body1,
                 dst_body: body2,
@@ -114,11 +114,11 @@ impl<'t> PhyContactCollector<'t> {
                 Character { id: dst_chara_id },
                 Hit {
                     chara_id: src_chara_id,
-                    hit,
+                    hit_box_id,
                 },
             ) => self.game.on_hit_character(&PhyHitCharacterEvent {
                 src_chara_id,
-                src_box_index: hit,
+                src_box_id: hit_box_id,
                 dst_chara_id,
                 src_body: body2,
                 dst_body: body1,
@@ -206,13 +206,13 @@ mod tests {
 
         let hit_u64: u64 = PhyBodyUserData::Hit {
             chara_id: NumID(1234),
-            hit: 99,
+            hit_box_id: 99,
         }
         .into();
         let hit = PhyBodyUserData::try_from(hit_u64).unwrap();
         assert_eq!(hit, PhyBodyUserData::Hit {
             chara_id: NumID(1234),
-            hit: 99
+            hit_box_id: 99
         });
 
         let character_u64: u64 = PhyBodyUserData::Character { id: NumID(7777) }.into();
