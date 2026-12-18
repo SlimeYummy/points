@@ -18,21 +18,5 @@
             ]
         }
     ],
-    "npcs": [
-        {
-            "character": "CharacterNpc.Slime",
-            "level": 1,
-            "ai_brain": "AiBrain.Slime",
-            "position": [
-                -5,
-                0,
-                8
-            ],
-            "direction": [
-                0,
-                -1
-            ]
-        }
-    ],
     "local_mode": true
 }
