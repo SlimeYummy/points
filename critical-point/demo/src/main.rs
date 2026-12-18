@@ -10,7 +10,7 @@ use critical_point_core::utils::{Castable, NumID};
 use glam::{Vec2, Vec3A};
 use input::{CharacterType, InputHandler};
 use jolt_physics_rs::debug::{CameraState, DebugApp, DebugKeyboard, DebugMouse, run_debug_application};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use structopt::StructOpt;
@@ -129,10 +129,32 @@ fn main() {
                 message
             ))
         })
-        .level(log::LevelFilter::Warn)
-        .level_for("critical_point_core", log::LevelFilter::Debug)
-        .level_for("critical_point_demo", log::LevelFilter::Debug)
-        .chain(std::io::stdout())
+        .chain(
+            fern::Dispatch::new()
+                .level(log::LevelFilter::Warn)
+                .level_for("critical_point_core", log::LevelFilter::Debug)
+                .level_for("critical_point_demo", log::LevelFilter::Debug)
+                .filter(|md| !md.target().starts_with('#'))
+                .chain(std::io::stdout())
+                .chain(
+                    OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open("../../test-tmp/demo.log")
+                    .unwrap()
+                ),
+        )
+        .chain(
+            fern::Dispatch::new().filter(|md| md.target().starts_with('#')).chain(
+                OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open("../../test-tmp/demo_anim.log")
+                    .unwrap(),
+            ),
+        )
         .apply()
         .unwrap();
 
