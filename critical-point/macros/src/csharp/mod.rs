@@ -41,11 +41,10 @@ pub(crate) fn lock_csharp_generator() -> MutexGuard<'static, CSharpGenerator> {
 impl CSharpGenerator {
     fn new() -> CSharpGenerator {
         let mut consts = HashMap::new();
-        consts.insert("FPS".into(), 15);
-        consts.insert("MAX_ACTION_ANIMATION".into(), 5);
-        consts.insert("MAX_ACCESSORY_COUNT".into(), 4);
+        consts.insert("MAX_ACTION_ANIMATIONS".into(), 6);
+        consts.insert("ACCESSORY_MAX_COUNT".into(), 4);
         consts.insert("MAX_ENTRY_PLUS".into(), 3);
-        consts.insert("MAX_EQUIPMENT_COUNT".into(), 3);
+        consts.insert("EQUIPMENT_MAX_COUNT".into(), 3);
 
         let mut types_in = HashMap::new();
         types_in.insert("bool".into(), TypeIn::new_primitive("bool"));
