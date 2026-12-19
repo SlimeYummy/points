@@ -82,7 +82,7 @@ impl WasmGenerator {
                 "// ============================================================",
                 "",
                 "use anyhow::{Error as XError, Result as XResult};",
-                "use glam::*;",
+                "use glam::f32::*;",
                 "use glam_ext::*;",
                 "use std::fmt;",
                 "use std::ops::{Add, Sub};",
